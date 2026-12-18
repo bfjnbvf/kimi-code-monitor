@@ -56,7 +56,9 @@ export function registryInstances(home = defaultHome(), now = Date.now()) {
       const port = Number(info?.port);
       if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
       if (!isFreshHeartbeat(info?.heartbeat_at, now)) continue;
-      found.push({ port, serverId: typeof info.server_id === 'string' ? info.server_id : '', heartbeatAt: Number(info.heartbeat_at) });
+      const entry = { port, serverId: typeof info.server_id === 'string' ? info.server_id : '', heartbeatAt: Number(info.heartbeat_at) };
+      if (Number.isInteger(info.pid) && info.pid > 0) entry.pid = info.pid;
+      found.push(entry);
     } catch (error) {
       // 半个写坏的文件跳过
     }
@@ -96,16 +98,85 @@ function matchesServerId(body, expectedServerId) {
   return !expectedServerId || serverId === expectedServerId;
 }
 
-/** 逐个候选端口无令牌试探 /api/v1/meta：确认是 kap-server（40101 挑战或免鉴权 200）后，
- *  仅在收到 40101 挑战时才携带 server.token 复核 server_id，避免端口复用时泄露令牌。 */
-export async function findKap(portArg, { fetchFn = fetch, home = defaultHome(), now = Date.now() } = {}) {
+function isKimiProcessCommand(command) {
+  return /kimi/i.test(String(command || '').replace(/\\x20/g, ' '));
+}
+
+function posixProcessCommand(pid) {
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).trim();
+  } catch {
+    return '';
+  }
+}
+
+/** 校验端口当前监听进程：实例带 pid 时必须精确匹配，且进程命令行属于 Kimi（端口复用无法伪造）。 */
+export function inspectKapListener(port, expectedPid) {
+  const expected = Number.isInteger(expectedPid) && expectedPid > 0 ? expectedPid : null;
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      const pids = new Set();
+      for (const line of out.split('\n')) {
+        const m = /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/i.exec(line.trim());
+        if (m && Number(m[1]) === port) pids.add(Number(m[2]));
+      }
+      for (const pid of pids) {
+        if (expected !== null && pid !== expected) continue;
+        const task = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+        if (isKimiProcessCommand(task)) return { ok: true, pid };
+      }
+      return { ok: false };
+    }
+    const out = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'pcn'], { encoding: 'utf8', timeout: 3000 });
+    const listeners = [];
+    let current = null;
+    for (const line of out.split('\n')) {
+      const tag = line[0];
+      const value = line.slice(1);
+      if (tag === 'p') {
+        current = { pid: Number(value), command: '', addresses: [] };
+        listeners.push(current);
+      } else if (current && tag === 'c') current.command = value;
+      else if (current && tag === 'n') current.addresses.push(value);
+    }
+    for (const listener of listeners) {
+      if (!Number.isInteger(listener.pid) || listener.pid <= 0) continue;
+      if (!listener.addresses.some((addr) => addr.endsWith(`:${port}`))) continue;
+      if (expected !== null && listener.pid !== expected) continue;
+      if (isKimiProcessCommand(listener.command) || isKimiProcessCommand(posixProcessCommand(listener.pid))) {
+        return { ok: true, pid: listener.pid };
+      }
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isKimiSpaShell(text) {
+  const html = String(text || '');
+  return /<title>\s*Kimi Code\s*<\/title>/i.test(html) && /src=["']\/boot\.js(?:[?#][^"']*)?["']/i.test(html);
+}
+
+/** 先校验端口属主进程，再无令牌试探 /api/v1/meta 与 / SPA 外壳；全部确认是 kap-server 后，
+ *  才读取并携带 server.token 复核 server_id，避免端口复用或伪造 40101 时泄露令牌。 */
+export async function findKap(portArg, { fetchFn = fetch, home = defaultHome(), now = Date.now(), inspectListener = inspectKapListener, discoverPorts = listeningPorts } = {}) {
+  const registered = registryInstances(home, now);
   const candidates = portArg
-    ? [{ port: Number(portArg), serverId: '' }]
-    : [...registryInstances(home, now), ...listeningPorts().map((port) => ({ port, serverId: '' }))];
-  for (const { port, serverId } of candidates) {
+    ? (() => {
+        const port = Number(portArg);
+        const matched = registered.find((item) => item.port === port);
+        return [{ port, serverId: matched?.serverId || '', pid: matched?.pid }];
+      })()
+    : [...registered, ...discoverPorts().map((port) => ({ port, serverId: '', pid: undefined }))];
+  for (const { port, serverId, pid } of candidates) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
     try {
-      const metaUrl = `http://127.0.0.1:${port}/api/v1/meta`;
+      const ownership = await inspectListener(port, pid);
+      if (!ownership?.ok) continue;
+      const base = `http://127.0.0.1:${port}`;
+      const metaUrl = `${base}/api/v1/meta`;
       const probe = await fetchFn(metaUrl, { signal: AbortSignal.timeout(2000), redirect: 'error' });
       if (probe.status === 200) {
         const body = await probe.json().catch(() => null);
@@ -115,6 +186,8 @@ export async function findKap(portArg, { fetchFn = fetch, home = defaultHome(), 
       if (probe.status !== 401) continue;
       const challenge = await probe.json().catch(() => null);
       if (challenge?.code !== 40101) continue;
+      const shell = await fetchFn(`${base}/`, { signal: AbortSignal.timeout(2000), redirect: 'error' });
+      if (!shell.ok || !isKimiSpaShell(await shell.text().catch(() => ''))) continue;
       const token = kapToken(home);
       if (!token) continue;
       const headers = { Authorization: `Bearer ${token}` };

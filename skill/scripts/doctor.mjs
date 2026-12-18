@@ -102,8 +102,72 @@ function matchesServerId(body, expectedServerId) {
   return !expectedServerId || serverId === expectedServerId;
 }
 
-/** 先无令牌探测 /api/v1/meta 确认是 kap-server，仅在收到 kap 40101 挑战后才发送 server.token 复核。 */
-export async function probeKap(port, expectedServerId, home, requestFn = httpRequest) {
+function isKimiProcessCommand(command) {
+  return /kimi/i.test(String(command || '').replace(/\\x20/g, ' '));
+}
+
+function posixProcessCommand(pid) {
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).trim();
+  } catch {
+    return '';
+  }
+}
+
+/** 校验端口当前监听进程：实例带 pid 时必须精确匹配，且进程命令行属于 Kimi（端口复用无法伪造）。 */
+export function inspectKapListener(port, expectedPid) {
+  const expected = Number.isInteger(expectedPid) && expectedPid > 0 ? expectedPid : null;
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      const pids = new Set();
+      for (const line of out.split('\n')) {
+        const m = /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/i.exec(line.trim());
+        if (m && Number(m[1]) === port) pids.add(Number(m[2]));
+      }
+      for (const pid of pids) {
+        if (expected !== null && pid !== expected) continue;
+        const task = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+        if (isKimiProcessCommand(task)) return { ok: true, pid };
+      }
+      return { ok: false };
+    }
+    const out = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'pcn'], { encoding: 'utf8', timeout: 3000 });
+    const listeners = [];
+    let current = null;
+    for (const line of out.split('\n')) {
+      const tag = line[0];
+      const value = line.slice(1);
+      if (tag === 'p') {
+        current = { pid: Number(value), command: '', addresses: [] };
+        listeners.push(current);
+      } else if (current && tag === 'c') current.command = value;
+      else if (current && tag === 'n') current.addresses.push(value);
+    }
+    for (const listener of listeners) {
+      if (!Number.isInteger(listener.pid) || listener.pid <= 0) continue;
+      if (!listener.addresses.some((addr) => addr.endsWith(`:${port}`))) continue;
+      if (expected !== null && listener.pid !== expected) continue;
+      if (isKimiProcessCommand(listener.command) || isKimiProcessCommand(posixProcessCommand(listener.pid))) {
+        return { ok: true, pid: listener.pid };
+      }
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isKimiSpaShell(text) {
+  const html = String(text || '');
+  return /<title>\s*Kimi Code\s*<\/title>/i.test(html) && /src=["']\/boot\.js(?:[?#][^"']*)?["']/i.test(html);
+}
+
+/** 端口属主、未授权 /api/v1/meta 与 / SPA 外壳全部确认是 kap-server 后，才读取并发送 server.token 复核。 */
+export async function probeKap(port, expectedServerId, home, requestFn = httpRequest, options = {}) {
+  const inspectListener = options.inspectListener || inspectKapListener;
+  const ownership = await inspectListener(port, options.expectedPid);
+  if (!ownership?.ok) return null;
   const probe = await requestFn(port, '/api/v1/meta');
   if (probe.status === 200) {
     const body = parseJson(probe.body);
@@ -111,6 +175,8 @@ export async function probeKap(port, expectedServerId, home, requestFn = httpReq
   }
   if (probe.status !== 401) return null;
   if (parseJson(probe.body)?.code !== 40101) return null;
+  const shell = await requestFn(port, '/');
+  if (shell.status !== 200 || !isKimiSpaShell(shell.body)) return null;
   const token = kapToken(home);
   if (!token) return null;
   const headers = { Authorization: `Bearer ${token}` };
@@ -216,7 +282,8 @@ async function main() {
     const port = Number(instance?.port);
     if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
     if (!isFreshHeartbeat(instance.heartbeat_at)) continue;
-    const session = await probeKap(port, instance.server_id, home);
+    const expectedPid = Number.isInteger(instance.pid) && instance.pid > 0 ? instance.pid : undefined;
+    const session = await probeKap(port, instance.server_id, home, httpRequest, { expectedPid });
     if (!session) continue;
     const usage = await httpRequest(port, '/api/v1/oauth/usage', { headers: session.headers });
     if (usage.status === 200) { kapPort = String(port); break; }

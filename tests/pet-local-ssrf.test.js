@@ -145,6 +145,22 @@ test('SSRF：官方地址重定向到回环、云元数据、非官方主机或 
   }
 });
 
+test('SSRF：浏览器 opaqueredirect 不暴露 Location 时安全中止，绝不回退自动跟随', async () => {
+  const calls = [];
+  const browserFetch = async (url, init = {}) => {
+    calls.push({ url, init });
+    // 与 Chrome 实测一致：redirect: 'manual' 返回 type='opaqueredirect'、status=0、空 headers、无 body。
+    return { type: 'opaqueredirect', status: 0, ok: false, redirected: false, headers: new Headers(), body: null };
+  };
+  await assert.rejects(
+    fetchPetData(parseInput('https://petdex.dev/pets/demo'), '', { fetchFn: browserFetch }),
+    /无法校验重定向目标/
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.redirect, 'manual');
+  assert.ok(calls.every((c) => c.init.redirect !== 'follow'));
+});
+
 test('SSRF：相对重定向在官方主机内正常跟随，且重定向跳数有上限', async () => {
   const start = 'https://petdex.dev/pets/demo';
   const okMock = recordingFetch({

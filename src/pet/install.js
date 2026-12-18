@@ -276,6 +276,11 @@ async function fetchBytes(url, maxBytes = 16 * 1024 * 1024, options = {}) {
       redirect: 'manual',
       ...(options.signal ? { signal: options.signal } : {})
     });
+    if (resp.type === 'opaqueredirect') {
+      // 浏览器 Fetch 对 manual 重定向隐藏 Location；绝不回退到自动跟随，避免请求未校验的内网跳点。
+      await resp.body?.cancel?.().catch(() => {});
+      throw new Error(`当前浏览器环境无法校验重定向目标，已中止下载：${currentUrl}`);
+    }
     if (REDIRECT_STATUSES.has(resp.status)) {
       await resp.body?.cancel?.().catch(() => {});
       if (redirects >= maxRedirects) throw new Error('重定向次数过多，已中止');
