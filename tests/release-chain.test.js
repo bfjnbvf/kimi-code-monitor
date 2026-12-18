@@ -195,6 +195,48 @@ test('Node ZIP：确定性构建、保留可执行权限、排除 .DS_Store，�
   }
 });
 
+test('Node ZIP：拒绝符号链接、FIFO 等非普通文件/目录模式（createZip 与 readZip）', () => {
+  assert.throws(
+    () => createZip([{ name: 'link', data: Buffer.from('target'), mode: 0o120777 }]),
+    /ZIP 不接受符号链接：link/,
+  );
+  assert.throws(
+    () => createZip([{ name: 'fifo', data: Buffer.from('x'), mode: 0o010644 }]),
+    /ZIP 不接受特殊文件：fifo/,
+  );
+  assert.throws(
+    () => createZip([{ name: 'socket', data: Buffer.from('x'), mode: 0o140644 }]),
+    /ZIP 不接受特殊文件：socket/,
+  );
+  assert.throws(
+    () => createZip([{ name: 'dir/', data: Buffer.alloc(0), mode: 0o100644 }]),
+    /ZIP 不接受特殊文件：dir\//,
+  );
+  assert.throws(
+    () => createZip([{ name: 'file', data: Buffer.from('x'), mode: 0o40755 }]),
+    /ZIP 不接受特殊文件：file/,
+  );
+
+  // 手工篡改 central directory 的 externalAttrs，模拟外部 ZIP 携带符号链接/特殊文件模式
+  const base = createZip([{ name: 'link', data: Buffer.from('target'), mode: 0o100644 }]);
+  const eocd = base.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  assert.ok(eocd > 0);
+  const cdOffset = base.readUInt32LE(eocd + 16);
+  const forgedLink = Buffer.from(base);
+  forgedLink.writeUInt32LE((0o120777 << 16) >>> 0, cdOffset + 38);
+  assert.throws(() => readZip(forgedLink), /ZIP 不接受符号链接：link/);
+
+  const forgedFifo = Buffer.from(base);
+  forgedFifo.writeUInt32LE((0o010644 << 16) >>> 0, cdOffset + 38);
+  assert.throws(() => readZip(forgedFifo), /ZIP 不接受特殊文件：link/);
+
+  // 即使 versionMadeBy 标记为非 Unix，声称特殊类型的 upper mode 也拒绝
+  const forgedNonUnix = Buffer.from(base);
+  forgedNonUnix.writeUInt16LE(20, cdOffset + 4);
+  forgedNonUnix.writeUInt32LE((0o120777 << 16) >>> 0, cdOffset + 38);
+  assert.throws(() => readZip(forgedNonUnix), /ZIP 不接受符号链接：link/);
+});
+
 test('Web ZIP：显式允许清单排除 hud.cjs、quota-worker.cjs、panel-app.js 与其他非 Web 文件', async (t) => {
   const dir = await makeFixture(t);
   await packCliHud({ root: dir });

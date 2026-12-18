@@ -38,6 +38,23 @@ export function normalizeZipEntryName(name) {
   return name;
 }
 
+const UNIX_TYPE_MASK = 0o170000;
+const UNIX_FILE_TYPE = 0o100000;
+const UNIX_DIR_TYPE = 0o040000;
+const UNIX_SYMLINK_TYPE = 0o120000;
+
+function assertSupportedMode(mode, name, isDirectory) {
+  if (!Number.isInteger(mode) || mode < 0 || mode > 0o177777) {
+    throw new Error(`ZIP 条目权限无效：${name}`);
+  }
+  const type = mode & UNIX_TYPE_MASK;
+  if (!type) return;
+  const expected = isDirectory ? UNIX_DIR_TYPE : UNIX_FILE_TYPE;
+  if (type === expected) return;
+  if (type === UNIX_SYMLINK_TYPE) throw new Error(`ZIP 不接受符号链接：${name}`);
+  throw new Error(`ZIP 不接受特殊文件：${name}`);
+}
+
 export function toDosDateTime(date = new Date(0)) {
   if (!(date instanceof Date) || Number.isNaN(date.getTime()) || date.getUTCFullYear() < 1980) {
     return { dosDate: DEFAULT_DOS_DATE, dosTime: DEFAULT_DOS_TIME };
@@ -114,6 +131,7 @@ export function createZip(entries, { date, level = 6 } = {}) {
     const data = isDirectory ? Buffer.alloc(0) : Buffer.from(entry.data ?? Buffer.alloc(0));
     if (data.length > 0xffffffff) throw new Error(`ZIP 单文件超出非 ZIP64 上限：${name}`);
     const mode = entry.mode ?? (isDirectory ? 0o40755 : 0o100644);
+    assertSupportedMode(mode, name, isDirectory);
     return { name, nameBuffer: Buffer.from(name, 'utf8'), data, mode, isDirectory };
   }).sort((a, b) => compareNames(a.name, b.name));
 
@@ -238,6 +256,10 @@ export function readZip(input, {
     const nameBytes = bytes.subarray(pos + 46, pos + 46 + nameLength);
     const name = normalizeZipEntryName((flags & UTF8_FLAG ? utf8 : latin1).decode(nameBytes));
     if (entries.has(name)) throw new Error(`ZIP 条目重复：${name}`);
+    const isDirectory = name.endsWith('/');
+    const rawUnixMode = (externalAttrs >>> 16) & 0xffff;
+    const unixMode = ((versionMadeBy >> 8) === 3 || rawUnixMode) ? rawUnixMode : 0;
+    if (unixMode) assertSupportedMode(unixMode, name, isDirectory);
 
     if (localOffset + 30 > eocd.cdOffset || view.getUint32(localOffset, true) !== LOCAL_SIGNATURE) {
       throw new Error(`ZIP local header 损坏：${name}`);
@@ -274,8 +296,6 @@ export function readZip(input, {
     if (data.length !== uncompressedSize) throw new Error(`ZIP 解压尺寸不一致：${name}`);
     if (crc32(data) !== crc) throw new Error(`ZIP CRC32 校验失败：${name}`);
 
-    const isDirectory = name.endsWith('/');
-    const unixMode = (versionMadeBy >> 8) === 3 ? ((externalAttrs >>> 16) & 0xffff) : 0;
     const mode = unixMode || (isDirectory ? 0o40755 : 0o100644);
     entries.set(name, { name, data, mode, isDirectory, method, crc });
     pos = recordEnd;

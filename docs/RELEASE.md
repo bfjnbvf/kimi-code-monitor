@@ -43,7 +43,7 @@ npm run pack
 - **Web 允许清单**：只允许 `WEB_TOP_LEVEL_FILES`、`WEB_DIST_FILES`（`background.js` / `content.js` / `popup.js`）与 `WEB_STATIC_DIRS`（`icons` / `rive` / `rules`）。即使本地先跑过 `hud:build` 或 `build`，`dist/hud.cjs`、`dist/quota-worker.cjs`、`dist/panel-app.js`、sourcemap 及其他非 Web 文件也绝不会进入 Web ZIP。
 - **preview 与技能同源**：`scripts/lib/preview.mjs` 的 `ensurePreviewBuilt` 在复制 `kfp.js` 之前先构建 preview（`components/preview/node_modules` 缺失时自动执行 `npm ci`）。技能包内嵌的 `adapters/preview/kfp.js` 与 `kcm-preview` 组件包里的 `kfp.js` 来自同一次构建产物，打包时会断言两者字节完全一致。
 - **`pack:components` 独立可用**：`scripts/lib/skill-package.mjs` 是唯一技能打包函数，`npm run pack:components` 会直接调用它生成技能 ZIP，无需预存 `kimi-code-monitor-skill-*.zip`；缺少 `dist-patch/` 时会直接从源码暂存面板适配器载荷。
-- **跨平台 Node ZIP**：`scripts/lib/zip.mjs` 用纯 Node（`node:zlib` + CRC32）生成确定性 ZIP，保留 Unix 可执行权限（如桌面补丁与技能包中的 `install.sh` / `run.sh` 保持 `0755`），并校验 EOCD、中央目录、本地文件头、解压尺寸、CRC32 与路径安全（拒绝 `..`、绝对路径、反斜杠、重复条目和符号链接）。四个主资产（桌面补丁、Web、CLI、技能）与全部组件打包及测试均不依赖系统 `zip` / `unzip`。
+- **跨平台 Node ZIP**：`scripts/lib/zip.mjs` 用纯 Node（`node:zlib` + CRC32）生成确定性 ZIP，保留 Unix 可执行权限（如桌面补丁与技能包中的 `install.sh` / `run.sh` 保持 `0755`），并校验 EOCD、中央目录、本地文件头、解压尺寸、CRC32 与路径安全（拒绝 `..`、绝对路径、反斜杠、重复条目，以及符号链接、FIFO、设备、socket 等非普通文件/目录类型）。四个主资产（桌面补丁、Web、CLI、技能）与全部组件打包及测试均不依赖系统 `zip` / `unzip`。
 - **`SHA256SUMS` 不被后续步骤覆盖**：完整打包最后统一生成 8 行清单（`<64位小写hex><两个空格><仓库相对POSIX路径>`，按路径排序）。之后单独重打某个资产时，`scripts/update-sha256sums.mjs` 只刷新当前版本资产并清理旧版本残留，不会把清单截断成单个或部分资产。
 
 ## 注册表下载地址与 commit 溯源
