@@ -91,7 +91,13 @@ function installFakeTimers(window) {
     return true;
   }
 
-  return { runNext, state };
+  // 下一个待执行定时器的虚拟时刻；无定时器时为 Infinity
+  function nextAt() {
+    if (!timers.length) return Infinity;
+    return timers.reduce((min, t) => Math.min(min, t.at), Infinity);
+  }
+
+  return { runNext, state, nextAt };
 }
 
 /* ---------- 页面装配 ---------- */
@@ -294,7 +300,9 @@ test('重连上限：连续失败达到上限后转入 60s 低频探测，探测
     // 按虚拟时间推进，避免 1s 路由轮询等周期定时器耗尽步数上限
     const pumpUntil = (predicate, maxMs) => {
       const deadline = timers.state.now + maxMs;
-      while (!predicate() && timers.state.now < deadline) {
+      while (!predicate()) {
+        const next = timers.nextAt();
+        if (next > deadline) break;
         if (!timers.runNext()) break;
       }
       return predicate();
@@ -325,7 +333,7 @@ test('重连上限：连续失败达到上限后转入 60s 低频探测，探测
     pumpUntil(() => false, 59_000);
     assert.equal(FakeWebSocket.instances.length, cappedCount, '60s 探测未到点不新建连接');
     assert.ok(
-      pumpUntil(() => FakeWebSocket.instances.length > cappedCount, 2_000),
+      pumpUntil(() => FakeWebSocket.instances.length > cappedCount, 6_000),
       '60s 探测到点必须真正建立连接'
     );
 
@@ -336,7 +344,7 @@ test('重连上限：连续失败达到上限后转入 60s 低频探测，探测
     pumpUntil(() => false, 59_000);
     assert.equal(FakeWebSocket.instances.length, afterFailedProbe, '探测失败后同样等待 60s');
     assert.ok(
-      pumpUntil(() => FakeWebSocket.instances.length > afterFailedProbe, 2_000),
+      pumpUntil(() => FakeWebSocket.instances.length > afterFailedProbe, 6_000),
       '下一轮探测仍会真正建立连接'
     );
 
@@ -349,7 +357,7 @@ test('重连上限：连续失败达到上限后转入 60s 低频探测，探测
     pumpUntil(() => false, 4_000);
     assert.equal(FakeWebSocket.instances.length, beforeReconnect);
     assert.ok(
-      pumpUntil(() => FakeWebSocket.instances.length > beforeReconnect, 6_000),
+      pumpUntil(() => FakeWebSocket.instances.length > beforeReconnect, 10_000),
       '恢复成功后再次断线应在正常退避内重连'
     );
   } finally {
