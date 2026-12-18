@@ -163,17 +163,19 @@ function assertOriginPattern(pattern) {
 }
 
 // 授权目标必须是当前标签页的具体 origin（或静态白名单 origin）；
-// 无 tabs 权限且读不到 tab.url 时，由下方的 permissions.contains 兜底复核用户授权。
+// 读不到当前标签页具体地址时一律拒绝，不凭已有权限放行其他 origin。
 async function assertCurrentTabOrigin(pattern) {
   if (STATIC_URL_PATTERNS.includes(pattern)) return;
-  if (typeof chrome.tabs?.query !== 'function') return;
+  if (typeof chrome.tabs?.query !== 'function') {
+    throw new Error('无法确认当前标签页地址');
+  }
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-  if (!tab?.url) return;
+  if (!tab?.url) throw new Error('无法确认当前标签页地址');
   let url;
   try {
     url = new URL(tab.url);
   } catch {
-    throw new Error('当前标签页地址无效');
+    throw new Error('无法确认当前标签页地址');
   }
   if ((url.protocol !== 'http:' && url.protocol !== 'https:') || originPatternOf(url) !== pattern) {
     throw new Error('只能为当前标签页启用站点访问');

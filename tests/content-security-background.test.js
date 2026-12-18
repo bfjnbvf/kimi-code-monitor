@@ -15,6 +15,7 @@ function installChromeStub() {
   };
   const state = {
     activeTabs: [],
+    queryTabs: null,
     permissionsGranted: true,
     runtimeId: 'test-ext-id'
   };
@@ -45,7 +46,7 @@ function installChromeStub() {
       updateDynamicRules: async (arg) => calls.updateDynamicRules.push(arg)
     },
     tabs: {
-      query: async (arg) => (arg?.active ? state.activeTabs : []),
+      query: async (arg) => (state.queryTabs ? state.queryTabs(arg) : arg?.active ? state.activeTabs : []),
       reload: async (tabId, opts) => calls.tabsReload.push({ tabId, opts })
     },
     permissions: {
@@ -135,6 +136,41 @@ test('动态主机：当前标签页为非 http(s) 页面时拒绝登记', async
     );
   } finally {
     state.activeTabs = [];
+  }
+});
+
+test('动态主机：当前标签页为空、缺失 url 或 tabs.query 失败/不可用时拒绝登记', async () => {
+  const originalTabs = chrome.tabs;
+  const scenarios = [
+    ['空标签页结果', () => {}],
+    ['缺失 tab.url', () => { state.activeTabs = [{ id: 10 }]; }],
+    ['非法 tab.url', () => { state.activeTabs = [{ id: 11, url: 'not a url' }]; }],
+    ['tabs.query 拒绝', () => { state.queryTabs = async () => { throw new Error('tabs unavailable'); }; }],
+    ['tabs.query 不可用', () => { delete chrome.tabs; }]
+  ];
+  try {
+    for (const [label, setup] of scenarios) {
+      state.activeTabs = [];
+      state.queryTabs = null;
+      chrome.tabs = originalTabs;
+      setup();
+      resetCalls();
+      await assert.rejects(
+        () => hosts.grantExtraWebHost('https://unrelated.example/*'),
+        /无法确认当前标签页地址/,
+        label
+      );
+      assert.deepEqual(await hosts.listExtraWebHosts(), [], label);
+      assert.equal(calls.storageSet.length, 0, label);
+      assert.equal(calls.registerContentScripts.length, 0, label);
+      assert.equal(calls.updateDynamicRules.length, 0, label);
+      assert.equal(calls.tabsReload.length, 0, label);
+      assert.equal(calls.permissionsContains.length, 0, label);
+    }
+  } finally {
+    chrome.tabs = originalTabs;
+    state.activeTabs = [];
+    state.queryTabs = null;
   }
 });
 

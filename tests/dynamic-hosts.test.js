@@ -7,7 +7,11 @@ import { STATIC_URL_PATTERNS } from '../src/host-patterns.js';
 
 function installChromeStub() {
   const storage = new Map();
-  const stubState = { nextTabs: [] };
+  const stubState = {
+    nextTabs: [],
+    activeTab: { id: 1, url: 'http://192.168.1.5:3000/sessions/s1' },
+    queryError: null
+  };
   const calls = {
     registerContentScripts: [],
     unregisterContentScripts: [],
@@ -43,6 +47,10 @@ function installChromeStub() {
     tabs: {
       query: async (arg) => {
         calls.tabsQuery.push(arg);
+        if (arg?.active) {
+          if (stubState.queryError) throw stubState.queryError;
+          return stubState.activeTab ? [stubState.activeTab] : [];
+        }
         return stubState.nextTabs;
       },
       reload: async (tabId, opts) => calls.tabsReload.push({ tabId, opts })
@@ -117,6 +125,8 @@ test('授权：登记 origin、注册内容脚本、补 CSP 规则、刷新已�
 
 test('授权时已打开的匹配标签页会被 bypassCache 刷新', async () => {
   stubState.nextTabs = [{ id: 42 }, { id: 43 }];
+  const previousActiveTab = stubState.activeTab;
+  stubState.activeTab = { id: 42, url: 'http://172.16.0.9:4000/sessions/s1' };
   try {
     await hosts.grantExtraWebHost('http://172.16.0.9:4000/*');
     assert.deepEqual(calls.tabsReload, [
@@ -125,6 +135,7 @@ test('授权时已打开的匹配标签页会被 bypassCache 刷新', async () =
     ]);
   } finally {
     stubState.nextTabs = [];
+    stubState.activeTab = previousActiveTab;
     await hosts.revokeExtraWebHost('http://172.16.0.9:4000/*');
   }
 });
@@ -142,11 +153,38 @@ test('非法 origin pattern 直接拒绝', async () => {
 
 test('后台复核 optional host 权限：未授权的 origin 不登记、不补 CSP 规则', async () => {
   stubState.permissionsGranted = false;
+  const previousActiveTab = stubState.activeTab;
+  stubState.activeTab = { id: 5, url: 'http://192.168.5.5:9000/sessions/s1' };
   try {
     await assert.rejects(() => hosts.grantExtraWebHost('http://192.168.5.5:9000/*'), /未授予站点访问权限/);
     assert.deepEqual(await hosts.listExtraWebHosts(), ['http://192.168.1.5:3000/*']);
   } finally {
     stubState.permissionsGranted = true;
+    stubState.activeTab = previousActiveTab;
+  }
+});
+
+test('当前标签页为空、缺少 url 或查询失败时拒绝动态授权', async () => {
+  const previousActiveTab = stubState.activeTab;
+  const before = calls.registerContentScripts.length;
+  try {
+    for (const activeTab of [null, { id: 11 }]) {
+      stubState.activeTab = activeTab;
+      await assert.rejects(
+        () => hosts.grantExtraWebHost('https://unrelated.example/*'),
+        /无法确认当前标签页地址/
+      );
+    }
+    stubState.queryError = new Error('tabs.query failed');
+    await assert.rejects(
+      () => hosts.grantExtraWebHost('https://unrelated.example/*'),
+      /无法确认当前标签页地址/
+    );
+    assert.equal(calls.registerContentScripts.length, before);
+    assert.deepEqual(await hosts.listExtraWebHosts(), ['http://192.168.1.5:3000/*']);
+  } finally {
+    stubState.activeTab = previousActiveTab;
+    stubState.queryError = null;
   }
 });
 
@@ -188,11 +226,17 @@ test('浏览器侧撤销权限时 onRemoved 同步清理登记表', async () => 
 
 test('撤销：登记表清空后注销动态内容脚本', async () => {
   const pattern = 'http://10.0.0.2:8080/*';
-  await hosts.grantExtraWebHost(pattern);
-  const before = calls.unregisterContentScripts.length;
-  await hosts.revokeExtraWebHost(pattern);
-  assert.deepEqual(await hosts.listExtraWebHosts(), []);
-  assert.equal(calls.unregisterContentScripts.length, before + 1);
-  // 空登记表不再重新注册
-  assert.equal(calls.registerContentScripts.at(-1)[0].matches[0], pattern);
+  const previousActiveTab = stubState.activeTab;
+  stubState.activeTab = { id: 10, url: 'http://10.0.0.2:8080/sessions/s1' };
+  try {
+    await hosts.grantExtraWebHost(pattern);
+    const before = calls.unregisterContentScripts.length;
+    await hosts.revokeExtraWebHost(pattern);
+    assert.deepEqual(await hosts.listExtraWebHosts(), []);
+    assert.equal(calls.unregisterContentScripts.length, before + 1);
+    // 空登记表不再重新注册
+    assert.equal(calls.registerContentScripts.at(-1)[0].matches[0], pattern);
+  } finally {
+    stubState.activeTab = previousActiveTab;
+  }
 });
