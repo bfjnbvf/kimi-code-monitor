@@ -285,44 +285,73 @@ test('durable 去重：ack 后相同 seq 的事件不重复计数', async () => 
   }
 });
 
-test('重连上限：连续失败达到上限后停止新建连接，转入低频探测', async () => {
+test('重连上限：连续失败达到上限后转入 60s 低频探测，探测失败续排、成功恢复正常重连', async () => {
   const { dom, window, timers, ws } = await createSessionPage();
   try {
     handshake(ws);
     const initialCount = FakeWebSocket.instances.length;
 
-    // 持续断线：每轮关掉当前连接，然后推进虚拟定时器直到出现新连接；
-    // 路由轮询与退避定时器节奏不同，逐轮驱动才能稳定走到上限
-    let closes = 0;
-    while (closes < 15) {
-      const current = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
-      if (current && current.readyState !== FakeWebSocket.CLOSED) {
-        current.close();
-        closes += 1;
+    // 按虚拟时间推进，避免 1s 路由轮询等周期定时器耗尽步数上限
+    const pumpUntil = (predicate, maxMs) => {
+      const deadline = timers.state.now + maxMs;
+      while (!predicate() && timers.state.now < deadline) {
+        if (!timers.runNext()) break;
       }
-      const before = FakeWebSocket.instances.length;
-      let pumped = 0;
-      while (FakeWebSocket.instances.length === before && pumped < 500 && timers.runNext()) {
-        pumped += 1;
-      }
-      if (FakeWebSocket.instances.length === before) break; // 已达上限，不再重连
-    }
+      return predicate();
+    };
 
-    const cappedCount = FakeWebSocket.instances.length;
-    assert.ok(
-      cappedCount - initialCount <= 10,
-      `重连不应无限新建连接（初始 ${initialCount}，现有 ${cappedCount}）`
-    );
-    assert.ok(closes >= 10, '应已触发足够多次断线来触及上限');
+    // 连续 10 次失败（初始连接 + 9 次正常退避重连）：每次都在正常退避窗口内新建连接
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      const before = FakeWebSocket.instances.length;
+      const current = FakeWebSocket.instances.at(-1);
+      if (current && current.readyState !== FakeWebSocket.CLOSED) current.close();
+      if (attempt < 10) {
+        assert.ok(
+          pumpUntil(() => FakeWebSocket.instances.length > before, 40_000),
+          `第 ${attempt} 次失败后应正常退避重连`
+        );
+      }
+    }
+    // 初始连接即第 1 次尝试，10 次失败 = 初始 + 9 次退避重连
+    assert.equal(FakeWebSocket.instances.length - initialCount, 9);
     assert.match(
       window.document.getElementById('ksb-widget').title,
       /暂停自动重连/,
       '达到上限后应提示已暂停自动重连'
     );
 
-    // 上限后只剩 60s 探测，不再产生新连接
-    for (let i = 0; i < 10; i += 1) timers.runNext();
-    assert.equal(FakeWebSocket.instances.length, cappedCount, '探测阶段不应新建连接');
+    // 上限后进入 60s 低频探测：前 59s 路由轮询不新建连接，60s 到点真正发起探测连接
+    const cappedCount = FakeWebSocket.instances.length;
+    pumpUntil(() => false, 59_000);
+    assert.equal(FakeWebSocket.instances.length, cappedCount, '60s 探测未到点不新建连接');
+    assert.ok(
+      pumpUntil(() => FakeWebSocket.instances.length > cappedCount, 2_000),
+      '60s 探测到点必须真正建立连接'
+    );
+
+    // 探测失败：继续排下一轮 60s 探测，而不是永久放弃或高频重连
+    FakeWebSocket.instances.at(-1).close();
+    assert.match(window.document.getElementById('ksb-widget').title, /暂停自动重连/);
+    const afterFailedProbe = FakeWebSocket.instances.length;
+    pumpUntil(() => false, 59_000);
+    assert.equal(FakeWebSocket.instances.length, afterFailedProbe, '探测失败后同样等待 60s');
+    assert.ok(
+      pumpUntil(() => FakeWebSocket.instances.length > afterFailedProbe, 2_000),
+      '下一轮探测仍会真正建立连接'
+    );
+
+    // 探测成功：恢复已连接状态；再次断线回到数秒级正常退避而非 60s 探测
+    const recovered = FakeWebSocket.instances.at(-1);
+    handshake(recovered);
+    assert.equal(window.document.getElementById('ksb-widget').title, 'Kimi Status 已连接');
+    const beforeReconnect = FakeWebSocket.instances.length;
+    recovered.close();
+    pumpUntil(() => false, 4_000);
+    assert.equal(FakeWebSocket.instances.length, beforeReconnect);
+    assert.ok(
+      pumpUntil(() => FakeWebSocket.instances.length > beforeReconnect, 6_000),
+      '恢复成功后再次断线应在正常退避内重连'
+    );
   } finally {
     dom.window.close();
   }

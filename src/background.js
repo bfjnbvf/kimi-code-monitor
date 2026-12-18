@@ -101,6 +101,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       return relayToKimiWebTab('tidy.apply', { ids });
     },
+    'tidy.lab.ensure': () => relayToKimiWebTab('tidy.lab.ensure', {}),
     'tidy.settings.updated': async () => {
       await syncTidyAutoAlarm();
       return runTidyAutoIfDue();
