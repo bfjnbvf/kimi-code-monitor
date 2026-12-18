@@ -6,9 +6,42 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { kapAuthHeaders } from '../kap-auth.mjs';
+import { kapToken } from '../kap-auth.mjs';
 import { quotaPercentage } from '../metrics.js';
 import { isMonthlyPlan, monthlyQuota } from '../quota-plans.js';
+
+export const INSTANCE_HEARTBEAT_MAX_AGE_MS = 90_000;
+const MAX_CLOCK_SKEW_MS = 30_000;
+
+export function isFreshHeartbeat(heartbeatAt, now = Date.now()) {
+  const ts = Number(heartbeatAt);
+  return Number.isFinite(ts) && ts > 0 && now - ts <= INSTANCE_HEARTBEAT_MAX_AGE_MS && ts - now <= MAX_CLOCK_SKEW_MS;
+}
+
+function matchesServerId(body, expectedServerId) {
+  const serverId = body?.data?.server_id;
+  if (typeof serverId !== 'string' || !serverId) return false;
+  return !expectedServerId || serverId === expectedServerId;
+}
+
+export async function probeLocalKap(port, expectedServerId, home, fetchFn = fetch, timeoutMs = 1200) {
+  const metaUrl = `http://127.0.0.1:${port}/api/v1/meta`;
+  const probe = await fetchFn(metaUrl, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+  if (probe.status === 200) {
+    const body = await probe.json().catch(() => null);
+    return matchesServerId(body, expectedServerId) ? { headers: {}, serverId: body.data.server_id } : null;
+  }
+  if (probe.status !== 401) return null;
+  const challenge = await probe.json().catch(() => null);
+  if (challenge?.code !== 40101) return null;
+  const token = kapToken(home);
+  if (!token) return null;
+  const headers = { Authorization: `Bearer ${token}` };
+  const verified = await fetchFn(metaUrl, { headers, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+  if (!verified.ok) return null;
+  const body = await verified.json().catch(() => null);
+  return matchesServerId(body, expectedServerId) ? { headers, serverId: body.data.server_id } : null;
+}
 
 export function normalizeQuota(body) {
   // 兼容三种接口结构；空值不算 0%。 / Accept three response shapes; missing data is not zero usage.
@@ -44,10 +77,14 @@ export async function fetchQuota(home, fetchFn = fetch) {
   try { names = fs.readdirSync(instances).filter(name => name.endsWith('.json')); } catch { /* CLI-only install */ }
   for (const name of names.slice(0, 8)) {
     try {
-      const { port } = JSON.parse(fs.readFileSync(path.join(instances, name), 'utf8'));
+      const instance = JSON.parse(fs.readFileSync(path.join(instances, name), 'utf8'));
+      const { port } = instance;
       if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+      if (!isFreshHeartbeat(instance.heartbeat_at)) continue;
+      const session = await probeLocalKap(port, instance.server_id, home, fetchFn);
+      if (!session) continue;
       const response = await fetchFn(`http://127.0.0.1:${port}/api/v1/oauth/usage`, {
-        headers: kapAuthHeaders(home), signal: AbortSignal.timeout(1200), redirect: 'error',
+        headers: session.headers, signal: AbortSignal.timeout(1200), redirect: 'error',
       });
       if (!response.ok) continue;
       const quota = normalizeQuota(await response.json());

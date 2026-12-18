@@ -22,14 +22,26 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { classifyClientProvider } from '../../src/providers.js';
-import { kapAuthHeaders } from '../../src/kap-auth.mjs';
+import { kapToken } from '../../src/kap-auth.mjs';
 
 /* ---------- 客户端服务（kap-server）定位 ---------- */
 
+export const INSTANCE_HEARTBEAT_MAX_AGE_MS = 90_000;
+const MAX_CLOCK_SKEW_MS = 30_000;
+
+export function isFreshHeartbeat(heartbeatAt, now = Date.now()) {
+  const ts = Number(heartbeatAt);
+  return Number.isFinite(ts) && ts > 0 && now - ts <= INSTANCE_HEARTBEAT_MAX_AGE_MS && ts - now <= MAX_CLOCK_SKEW_MS;
+}
+
+function defaultHome() {
+  return process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code');
+}
+
 /** 实例注册文件里的端口：`~/.kimi-code/server/instances/<server_id>.json`
- * 由客户端与 CLI 自己写（含 port / heartbeat_at），跨平台可靠，优先用它。 */
-function registryPorts() {
-  const dir = path.join(process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code'), 'server', 'instances');
+ * 由客户端与 CLI 自己写（含 port / heartbeat_at），跨平台可靠，优先用它；过期心跳直接跳过。 */
+export function registryInstances(home = defaultHome(), now = Date.now()) {
+  const dir = path.join(home, 'server', 'instances');
   let names = [];
   try {
     names = fs.readdirSync(dir);
@@ -41,13 +53,16 @@ function registryPorts() {
     if (!name.endsWith('.json')) continue;
     try {
       const info = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
-      if (info?.port) found.push({ port: Number(info.port), heartbeatAt: Number(info.heartbeat_at) || 0 });
+      const port = Number(info?.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+      if (!isFreshHeartbeat(info?.heartbeat_at, now)) continue;
+      found.push({ port, serverId: typeof info.server_id === 'string' ? info.server_id : '', heartbeatAt: Number(info.heartbeat_at) });
     } catch (error) {
       // 半个写坏的文件跳过
     }
   }
   // 心跳最新的排前面（同时装着 CLI 与桌面端时，取更活跃的那个）
-  return found.sort((a, b) => b.heartbeatAt - a.heartbeatAt).map((item) => item.port);
+  return found.sort((a, b) => b.heartbeatAt - a.heartbeatAt);
 }
 
 /** 注册文件不可用时的兜底：POSIX 用 lsof、Windows 用 netstat 找候选端口。 */
@@ -75,20 +90,38 @@ function listeningPorts() {
   return [...ports];
 }
 
-/** 逐个候选端口试探 /api/v1/meta：返回带 server_id 的那个才是客户端服务。
- *  带 kap 令牌（server.token）：客户端 2.x 起 /api/v1/* 全要鉴权，裸调 401；
- *  读不到令牌时裸调（老客户端无鉴权，向后兼容）。 */
-async function findKap(portArg) {
+function matchesServerId(body, expectedServerId) {
+  const serverId = body?.data?.server_id;
+  if (typeof serverId !== 'string' || !serverId) return false;
+  return !expectedServerId || serverId === expectedServerId;
+}
+
+/** 逐个候选端口无令牌试探 /api/v1/meta：确认是 kap-server（40101 挑战或免鉴权 200）后，
+ *  仅在收到 40101 挑战时才携带 server.token 复核 server_id，避免端口复用时泄露令牌。 */
+export async function findKap(portArg, { fetchFn = fetch, home = defaultHome(), now = Date.now() } = {}) {
   const candidates = portArg
-    ? [Number(portArg)]
-    : [...registryPorts(), ...listeningPorts()];
-  const headers = kapAuthHeaders();
-  for (const port of candidates) {
+    ? [{ port: Number(portArg), serverId: '' }]
+    : [...registryInstances(home, now), ...listeningPorts().map((port) => ({ port, serverId: '' }))];
+  for (const { port, serverId } of candidates) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
     try {
-      const r = await fetch(`http://127.0.0.1:${port}/api/v1/meta`, { headers, signal: AbortSignal.timeout(2000) });
-      if (!r.ok) continue;
-      const body = await r.json();
-      if (body?.data?.server_id) return { port, meta: body.data };
+      const metaUrl = `http://127.0.0.1:${port}/api/v1/meta`;
+      const probe = await fetchFn(metaUrl, { signal: AbortSignal.timeout(2000), redirect: 'error' });
+      if (probe.status === 200) {
+        const body = await probe.json().catch(() => null);
+        if (matchesServerId(body, serverId)) return { port, meta: body.data, headers: {} };
+        continue;
+      }
+      if (probe.status !== 401) continue;
+      const challenge = await probe.json().catch(() => null);
+      if (challenge?.code !== 40101) continue;
+      const token = kapToken(home);
+      if (!token) continue;
+      const headers = { Authorization: `Bearer ${token}` };
+      const verified = await fetchFn(metaUrl, { headers, signal: AbortSignal.timeout(2000), redirect: 'error' });
+      if (!verified.ok) continue;
+      const body = await verified.json().catch(() => null);
+      if (matchesServerId(body, serverId)) return { port, meta: body.data, headers };
     } catch (error) {
       // 该端口不是客户端服务（CLI 的 web 服务 / 其他本地工具）：继续试下一个
     }
@@ -96,19 +129,21 @@ async function findKap(portArg) {
   return null;
 }
 
-async function readProviders(port) {
-  const r = await fetch(`http://127.0.0.1:${port}/api/v1/providers`, {
-    headers: kapAuthHeaders(),
-    signal: AbortSignal.timeout(5000)
+export async function readProviders(port, headers = {}, fetchFn = fetch) {
+  const r = await fetchFn(`http://127.0.0.1:${port}/api/v1/providers`, {
+    headers,
+    signal: AbortSignal.timeout(5000),
+    redirect: 'error'
   });
   const body = await r.json();
   return Array.isArray(body?.data?.items) ? body.data.items : [];
 }
 
-async function readProviderKey(port, id) {
-  const r = await fetch(`http://127.0.0.1:${port}/api/v1/providers/${encodeURIComponent(id)}`, {
-    headers: kapAuthHeaders(),
-    signal: AbortSignal.timeout(5000)
+export async function readProviderKey(port, id, headers = {}, fetchFn = fetch) {
+  const r = await fetchFn(`http://127.0.0.1:${port}/api/v1/providers/${encodeURIComponent(id)}`, {
+    headers,
+    signal: AbortSignal.timeout(5000),
+    redirect: 'error'
   });
   const body = await r.json();
   return typeof body?.data?.api_key === 'string' ? body.data.api_key : '';
@@ -182,7 +217,7 @@ async function main() {
     console.error('建议：先打开客户端；若刚更新过客户端，重跑安装流程（install.md）');
     process.exit(1);
   }
-  printReport(kap.port, classify(await readProviders(kap.port)));
+  printReport(kap.port, classify(await readProviders(kap.port, kap.headers)));
 }
 
 // 直接执行时跑 CLI（realpath 对齐符号链接路径，见 scan.mjs 同款注释）

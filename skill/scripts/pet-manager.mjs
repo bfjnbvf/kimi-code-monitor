@@ -163,8 +163,8 @@ export function publishPet(home, config, pets, appArg = '') {
   return { app, runtime, config: publicConfig };
 }
 
-async function downloadAndAdd(home, config, pets, input) {
-  const { imageBytes, mime, info } = await fetchPetData(parseInput(input));
+async function downloadAndAdd(home, config, pets, input, fetchOptions) {
+  const { imageBytes, mime, info } = await fetchPetData(parseInput(input), '', fetchOptions);
   validateAtlas(imageBytes, mime);
   const existing = pets.find((pet) => pet.sourceUrl && pet.sourceUrl === info.sourceUrl);
   const id = existing?.id || `pet-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -202,7 +202,7 @@ function findPet(pets, value) {
   return matches[0];
 }
 
-export async function managePet(action, value, { home = petHome(), app = '', installer = downloadAndAdd } = {}) {
+export async function managePet(action, value, { home = petHome(), app = '', installer = downloadAndAdd, fetchOptions } = {}) {
   const { config, pets } = readLibrary(home);
   if (action === 'status') return { config, pets };
   if (action === 'list') return { pets };
@@ -214,7 +214,7 @@ export async function managePet(action, value, { home = petHome(), app = '', ins
   } else if (action === 'disable') config.enabled = false;
   else if (action === 'install') {
     if (!value) throw new Error('请提供宠物网页链接、安装命令或 slug');
-    await installer(home, config, pets, value);
+    await installer(home, config, pets, value, fetchOptions);
     config.enabled = true;
   } else if (action === 'switch') {
     config.activeId = findPet(pets, value).id;

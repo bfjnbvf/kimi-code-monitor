@@ -1,10 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { managePet, petHome, webpDimensions, pngDimensions } from '../skill/scripts/pet-manager.mjs';
+
+function mockGalleryFetch(routes) {
+  return async (url) => {
+    const pathname = new URL(url).pathname;
+    const route = routes[pathname];
+    if (!route) return new Response('not found', { status: 404 });
+    return new Response(route.body, { status: 200, headers: { 'content-type': route.type } });
+  };
+}
 
 function makeAtlas(width = 1536, height = 1872) {
   const bytes = Buffer.alloc(30);
@@ -56,24 +64,13 @@ test('宠物管理：网页安装、持久化、启停、缩放、修复与删�
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-pet-manager-'));
   const atlas = makeAtlas();
   let requests = 0;
-  const server = http.createServer((req, res) => {
-    requests += 1;
-    if (req.url === '/gallery/demo') {
-      res.setHeader('content-type', 'text/html');
-      res.end('<a href="/meta/pet.json">资料</a><img src="/images/spritesheet.webp">');
-    } else if (req.url === '/meta/pet.json') {
-      res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ id: 'demo', display_name: 'Demo Pet' }));
-    } else if (req.url === '/images/spritesheet.webp') {
-      res.setHeader('content-type', 'image/webp');
-      res.end(atlas);
-    } else {
-      res.statusCode = 404;
-      res.end();
-    }
+  const fetchFn = mockGalleryFetch({
+    '/gallery/demo': { type: 'text/html', body: '<a href="/meta/pet.json">资料</a><img src="/images/spritesheet.webp">' },
+    '/meta/pet.json': { type: 'application/json', body: JSON.stringify({ id: 'demo', display_name: 'Demo Pet' }) },
+    '/images/spritesheet.webp': { type: 'image/webp', body: atlas }
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+  const countingFetch = async (...args) => { requests += 1; return fetchFn(...args); };
+  const fetchOptions = { fetchFn: countingFetch };
   const kimiHome = path.join(work, 'home');
   const home = petHome({ KIMI_CODE_HOME: kimiHome });
   const { app, runtime } = makeClient(work);
@@ -88,7 +85,7 @@ test('宠物管理：网页安装、持久化、启停、缩放、修复与删�
     assert.equal(emptyEnable.active, null);
     assert.equal(requests, 0, '空宠物库开启时不得自动下载默认宠物');
 
-    const installed = await managePet('install', `http://127.0.0.1:${port}/gallery/demo`, { home, app });
+    const installed = await managePet('install', 'https://petdex.dev/gallery/demo', { home, app, fetchOptions });
     assert.equal(installed.active.name, 'Demo Pet');
     assert.equal(installed.config.enabled, true, '安装后应直接开启宠物');
     assert.ok(fs.existsSync(path.join(home, 'assets', `${installed.active.id}.webp`)));
@@ -116,7 +113,6 @@ test('宠物管理：网页安装、持久化、启停、缩放、修复与删�
     assert.ok(!fs.existsSync(path.join(runtime, 'active.webp')));
     assert.equal(home, path.join(kimiHome, 'kcm', 'pets'));
   } finally {
-    await new Promise((resolve) => server.close(resolve));
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
@@ -124,34 +120,23 @@ test('宠物管理：网页安装、持久化、启停、缩放、修复与删�
 test('PNG 宠物：网页安装并发布对应格式的运行素材', async () => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-pet-png-'));
   const atlas = makePngAtlas();
-  const server = http.createServer((req, res) => {
-    if (req.url === '/gallery/demo') {
-      res.setHeader('content-type', 'text/html');
-      res.end('<a href="/meta/pet.json">资料</a><img src="/images/spritesheet.png">');
-    } else if (req.url === '/meta/pet.json') {
-      res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ id: 'png-demo', display_name: 'PNG Pet' }));
-    } else if (req.url === '/images/spritesheet.png') {
-      res.setHeader('content-type', 'image/png');
-      res.end(atlas);
-    } else {
-      res.statusCode = 404;
-      res.end();
-    }
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+  const fetchOptions = {
+    fetchFn: mockGalleryFetch({
+      '/gallery/demo': { type: 'text/html', body: '<a href="/meta/pet.json">资料</a><img src="/images/spritesheet.png">' },
+      '/meta/pet.json': { type: 'application/json', body: JSON.stringify({ id: 'png-demo', display_name: 'PNG Pet' }) },
+      '/images/spritesheet.png': { type: 'image/png', body: atlas }
+    })
+  };
   const home = petHome({ KIMI_CODE_HOME: path.join(work, 'home') });
   const { app, runtime } = makeClient(work);
   try {
-    const installed = await managePet('install', `http://127.0.0.1:${port}/gallery/demo`, { home, app });
+    const installed = await managePet('install', 'https://petdex.dev/gallery/demo', { home, app, fetchOptions });
     assert.equal(installed.active.assetExt, 'png');
     assert.ok(fs.existsSync(path.join(home, 'assets', `${installed.active.id}.png`)));
     assert.ok(fs.existsSync(path.join(runtime, 'active.png')));
     assert.ok(!fs.existsSync(path.join(runtime, 'active.webp')));
     assert.match(fs.readFileSync(path.join(runtime, 'config.js'), 'utf8'), /"assetExt":"png"/);
   } finally {
-    await new Promise((resolve) => server.close(resolve));
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
