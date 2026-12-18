@@ -384,6 +384,7 @@ async function startOAuthInternal(options = {}) {
   const data = await response.json();
   if (startRevision !== authRevision) throw new Error('授权已被取消');
   if (!data.device_code || !data.user_code) throw new Error('设备授权响应不完整');
+  const authorizationUrl = normalizeAuthorizationUrl(data.verification_uri_complete || data.verification_uri);
 
   const expiresIn = Number(data.expires_in) || 900;
   pendingAuthorization = {
@@ -392,7 +393,7 @@ async function startOAuthInternal(options = {}) {
     expiresAt: Date.now() + expiresIn * 1_000,
     intervalMs: Math.max(2_000, (Number(data.interval) || 5) * 1_000),
     tabId: null,
-    authorizationUrl: data.verification_uri_complete || data.verification_uri || '',
+    authorizationUrl,
     accountId: targetAccountId,
     label
   };
@@ -418,8 +419,33 @@ async function startOAuthInternal(options = {}) {
   };
 }
 
+// 授权页必须是 https 的 Kimi 授权域（与设备授权/令牌接口同源），且不带内嵌凭据；
+// 拒绝 http/javascript/data 协议、仿冒域名、非默认端口，避免异常授权响应或
+// 被篡改的 session 缓存把用户带到钓鱼页。
+export function normalizeAuthorizationUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new Error('设备授权响应缺少授权地址');
+  }
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error('设备授权地址格式无效');
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.origin !== AUTH_HOST ||
+    Boolean(url.username) ||
+    Boolean(url.password)
+  ) {
+    throw new Error(`设备授权地址不受信任：仅允许 ${AUTH_HOST}`);
+  }
+  return url.href;
+}
+
 async function ensureAuthorizationTab(authorization, expectedRevision) {
   if (!authorization?.authorizationUrl) return;
+  const authorizationUrl = normalizeAuthorizationUrl(authorization.authorizationUrl);
   if (authorization.tabId != null) {
     try {
       await chrome.tabs.update(authorization.tabId, { active: true });
@@ -428,7 +454,7 @@ async function ensureAuthorizationTab(authorization, expectedRevision) {
       authorization.tabId = null;
     }
   }
-  const tab = await chrome.tabs.create({ url: authorization.authorizationUrl });
+  const tab = await chrome.tabs.create({ url: authorizationUrl });
   if (expectedRevision !== authRevision) {
     if (tab?.id != null) chrome.tabs.remove(tab.id).catch(() => {});
     throw new Error('授权已被取消');
