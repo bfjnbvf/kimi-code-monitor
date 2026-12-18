@@ -7,7 +7,7 @@ import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
 import crypto from 'node:crypto';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import {
@@ -49,7 +49,17 @@ const FIXTURE_FILES = [
   'docs/CLI-HUD.md',
 ];
 const COMPONENT_IDS = ['skill', 'panel', 'pet', 'preview'];
-const hasSystemZip = spawnSync('zip', ['-v'], { stdio: 'ignore' }).status === 0;
+
+function sabotageSystemZip(dir) {
+  const binDir = path.join(dir, '.test-bin');
+  const marker = path.join(dir, '.system-zip-invoked');
+  fs.mkdirSync(binDir, { recursive: true });
+  const shim = `#!/bin/sh\necho called > ${JSON.stringify(marker)}\nexit 42\n`;
+  fs.writeFileSync(path.join(binDir, 'zip'), shim, { mode: 0o755 });
+  fs.writeFileSync(path.join(binDir, 'zip.cmd'), `@echo off\r\necho called> "${marker}"\r\nexit /b 42\r\n`);
+  const separator = process.platform === 'win32' ? ';' : ':';
+  return { env: { ...process.env, PATH: `${binDir}${separator}${process.env.PATH || ''}` }, marker };
+}
 
 function sha256(bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex');
@@ -228,6 +238,64 @@ test('CLI HUD ZIP：只包含 CLI 运行时、安装器与文档', async (t) => 
   assert.equal(entries.has('dist/content.js'), false);
 });
 
+test('pack:desktop：不调用系统 zip，桌面补丁包内容完整、install.sh 保留 0755 且 install.cmd 为 CRLF', async (t) => {
+  const dir = await makeFixture(t);
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  const { env, marker } = sabotageSystemZip(dir);
+
+  const { stdout } = await execFileAsync('npm', ['run', 'pack:desktop'], { cwd: dir, env });
+  assert.match(stdout, /已生成 kimi-code-monitor-desktop-/);
+  assert.equal(fs.existsSync(marker), false, 'pack:desktop 不应调用系统 zip');
+
+  const desktopZip = path.join(dir, `kimi-code-monitor-desktop-v${manifest.version}.zip`);
+  const entries = readZip(fs.readFileSync(desktopZip));
+  const files = [...entries.values()].filter((entry) => !entry.isDirectory).map((entry) => entry.name).sort();
+  assert.deepEqual(files, [
+    'client-app.mjs',
+    'fetch-wallet.mjs',
+    'html.js',
+    'install.cmd',
+    'install.mjs',
+    'install.sh',
+    'kcm/VERSION',
+    'kcm/content.css',
+    'kcm/loader.js',
+    'kcm/panel-app.js',
+    'kcm/pet/config.js',
+    'kcm/rive/kimi_avatar_default-srYjF2HV.riv',
+    'kcm/rive/kimi_avatar_web-PnsTWI-X.riv',
+    'kcm/rive/rive.js',
+    'kcm/rive/rive.wasm',
+    'payload.js',
+    'scan.mjs',
+  ]);
+  assert.equal(entries.get('install.sh').mode & 0o777, 0o755, 'install.sh 必须保留可执行权限');
+  assert.equal(entries.get('install.mjs').mode & 0o777, 0o644);
+  assert.equal(entries.get('kcm/loader.js').mode & 0o777, 0o644);
+  const cmdText = entries.get('install.cmd').data.toString('utf8');
+  assert.ok(cmdText.includes('\r\n') && !/(?<!\r)\n/.test(cmdText), 'install.cmd 必须全为 CRLF');
+  assert.equal(entries.get('kcm/VERSION').data.toString('utf8'), `${manifest.version}\n`);
+  assert.ok(entries.get('scan.mjs').data.length > 0 && entries.get('kcm/panel-app.js').data.length > 0);
+
+  const sums = parseSha256Sums(fs.readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8'));
+  const relativeDesktop = `kimi-code-monitor-desktop-v${manifest.version}.zip`;
+  assert.equal(sums.get(relativeDesktop), sha256File(desktopZip));
+
+  // 与 panel 组件包共享同一套面板载荷字节
+  await buildComponents({ root: dir });
+  const panelEntries = readZip(fs.readFileSync(path.join(dir, 'releases', 'panel', `kcm-panel-v${manifest.version}.zip`)));
+  for (const shared of ['install.mjs', 'install.sh', 'install.cmd', 'scan.mjs', 'fetch-wallet.mjs', 'html.js', 'payload.js', 'client-app.mjs', 'kcm/loader.js', 'kcm/panel-app.js', 'kcm/VERSION']) {
+    assert.ok(entries.get(shared).data.equals(panelEntries.get(shared).data), `桌面补丁与面板组件的 ${shared} 应一致`);
+  }
+  assert.equal(panelEntries.get('install.sh').mode & 0o777, 0o755);
+
+  // 重复构建确定性一致
+  const firstHash = sha256File(desktopZip);
+  await execFileAsync(process.execPath, [path.join(dir, 'scripts', 'build-patch.mjs')], { cwd: dir, env });
+  assert.equal(sha256File(desktopZip), firstHash);
+  assert.equal(fs.existsSync(marker), false);
+});
+
 test('pack:components：无预存技能 ZIP 或 dist-patch 也可独立运行，preview 先构建且与技能包共用同一 kfp.js', async (t) => {
   const dir = await makeFixture(t);
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
@@ -301,15 +369,7 @@ test('SHA256SUMS：完整打包生成 8 项清单，后续单项重打不覆盖�
   await packCliHud({ root: dir });
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
   const desktopZip = path.join(dir, `kimi-code-monitor-desktop-v${manifest.version}.zip`);
-  if (hasSystemZip) {
-    execFileSync(process.execPath, [path.join(dir, 'scripts', 'build-patch.mjs')], { cwd: dir, stdio: 'ignore' });
-  } else {
-    const { stagePanelPayload } = await import('../scripts/lib/component-stages.mjs');
-    const stage = path.join(dir, '.tmp-panel-payload');
-    await stagePanelPayload({ root: dir, destination: stage });
-    zipDirectory(stage, desktopZip);
-    fs.rmSync(stage, { recursive: true, force: true });
-  }
+  await execFileAsync(process.execPath, [path.join(dir, 'scripts', 'build-patch.mjs')], { cwd: dir });
   await buildComponents({ root: dir });
   updateSha256Sums({ root: dir, requireAll: true });
 
@@ -342,7 +402,7 @@ test('SHA256SUMS：完整打包生成 8 项清单，后续单项重打不覆盖�
   assert.throws(() => updateSha256Sums({ root: dir, requireAll: true }), /缺少发行资产/);
 });
 
-test('完整 packRelease：一次产出全部 8 个资产并通过完整 SHA256SUMS 校验', { skip: !hasSystemZip && 'build-patch.mjs 仍需系统 zip（不在 M1 范围内）' }, async (t) => {
+test('完整 packRelease：一次产出全部 8 个资产并通过完整 SHA256SUMS 校验', async (t) => {
   const dir = await makeFixture(t);
   const result = await packRelease({ root: dir });
   assert.equal(result.checksums.size, 8);
@@ -373,16 +433,7 @@ test('模拟 GitHub HTTP(S) 下载 + SHA256：Release 资产可下载校验，�
   await packWeb({ root: dir });
   await packCliHud({ root: dir });
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-  const desktopZip = path.join(dir, `kimi-code-monitor-desktop-v${manifest.version}.zip`);
-  if (hasSystemZip) {
-    execFileSync(process.execPath, [path.join(dir, 'scripts', 'build-patch.mjs')], { cwd: dir, stdio: 'ignore' });
-  } else {
-    const { stagePanelPayload } = await import('../scripts/lib/component-stages.mjs');
-    const stage = path.join(dir, '.tmp-panel-payload');
-    await stagePanelPayload({ root: dir, destination: stage });
-    zipDirectory(stage, desktopZip);
-    fs.rmSync(stage, { recursive: true, force: true });
-  }
+  await execFileAsync(process.execPath, [path.join(dir, 'scripts', 'build-patch.mjs')], { cwd: dir });
   const { registry } = await buildComponents({ root: dir });
   updateSha256Sums({ root: dir, requireAll: true });
   const sums = verifySha256Sums({ root: dir });

@@ -25,6 +25,7 @@ export async function stagePanelPayload({ root, destination }) {
 
   await Promise.all([
     build({
+      absWorkingDir: root,
       entryPoints: [path.join(patch, 'scan.mjs')],
       bundle: true,
       format: 'esm',
@@ -35,6 +36,7 @@ export async function stagePanelPayload({ root, destination }) {
       outfile: path.join(destination, 'scan.mjs'),
     }),
     build({
+      absWorkingDir: root,
       entryPoints: [path.join(patch, 'fetch-wallet.mjs')],
       bundle: true,
       format: 'esm',
@@ -45,6 +47,7 @@ export async function stagePanelPayload({ root, destination }) {
       outfile: path.join(destination, 'fetch-wallet.mjs'),
     }),
     build({
+      absWorkingDir: root,
       entryPoints: [path.join(root, 'src', 'panel-app.js')],
       bundle: true,
       format: 'iife',
@@ -87,6 +90,7 @@ export async function stagePet({ root, destination }) {
   }
   copyFile(path.join(root, 'src', 'client-app.mjs'), path.join(destination, 'client-app.mjs'));
   await build({
+    absWorkingDir: root,
     entryPoints: [path.join(root, 'skill', 'scripts', 'pet-manager.mjs')],
     bundle: true,
     format: 'esm',

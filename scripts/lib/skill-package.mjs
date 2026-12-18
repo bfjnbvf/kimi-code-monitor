@@ -46,6 +46,7 @@ export async function stageSkill({ root = DEFAULT_ROOT, stageDir, previewArtifac
   const scriptsDir = path.join(absoluteRoot, 'skill', 'scripts');
   const scriptNames = fs.readdirSync(scriptsDir).filter((name) => name.endsWith('.mjs')).sort();
   await Promise.all(scriptNames.map((name) => build({
+    absWorkingDir: absoluteRoot,
     entryPoints: [path.join(scriptsDir, name)],
     bundle: true,
     platform: 'node',
