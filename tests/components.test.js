@@ -18,7 +18,7 @@ import {
   readInstalled,
   writeInstalled,
 } from '../src/component-registry.mjs';
-import { fetchBytes, runAdapter } from '../skill/scripts/kcmctl.mjs';
+import { fetchBytes, installOrUpdate, runAdapter } from '../skill/scripts/kcmctl.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KCMCTL = path.join(ROOT, 'skill/scripts/kcmctl.mjs');
@@ -532,6 +532,90 @@ test('版本不匹配缓存回退引导适配器；更新用新适配器，失�
     assert.ok(updatedCalls.length >= 4);
     assert.ok(updatedCalls.every((call) => call.version === '1.1.0'), JSON.stringify(updatedCalls));
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('缓存暂存复制或替换失败时恢复原缓存并调用旧适配器 restore', async () => {
+  const root = tempDir('kcm-cache-fault-');
+  const savedEnv = {
+    KIMI_CODE_HOME: process.env.KIMI_CODE_HOME,
+    KCM_REGISTRY_FILE: process.env.KCM_REGISTRY_FILE,
+    KCM_PACKAGE_ROOT: process.env.KCM_PACKAGE_ROOT,
+    KCM_COMPONENTS_SRC: process.env.KCM_COMPONENTS_SRC,
+  };
+  try {
+    const home = path.join(root, 'home');
+    const logFile = path.join(root, 'calls.jsonl');
+    const cachedDir = path.join(home, 'kcm', 'demo', 'adapter');
+    writeGenericAdapter(cachedDir, { version: '1.0.0', logFile });
+    runAdapter('demo', 'install', { dir: cachedDir, home });
+    fs.mkdirSync(path.join(home, 'kcm'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'kcm', 'installed.json'), JSON.stringify({ schemaVersion: 1, components: { demo: { version: '1.0.0', enabled: true } } }));
+    const pkg = writeGenericAdapter(path.join(root, 'pkg', 'demo'), { version: '1.1.0', logFile });
+    const zip = path.join(root, 'build', 'demo.zip');
+    zipDirectory(pkg, zip);
+    const registry = writeRegistry(root, [{ id: 'demo', version: '1.1.0', zip }]);
+    process.env.KIMI_CODE_HOME = home;
+    process.env.KCM_REGISTRY_FILE = registry;
+    process.env.KCM_PACKAGE_ROOT = path.dirname(registry);
+    delete process.env.KCM_COMPONENTS_SRC;
+
+    const assertRolledBack = () => {
+      assert.equal(JSON.parse(fs.readFileSync(path.join(cachedDir, 'component.json'), 'utf8')).version, '1.0.0');
+      assert.equal(fs.readFileSync(path.join(cachedDir, 'runtime', 'version'), 'utf8'), '1.0.0');
+      assert.equal(fs.existsSync(path.join(cachedDir, 'partial.txt')), false);
+      assert.deepEqual(fs.readdirSync(path.dirname(cachedDir)).filter((name) => name.startsWith('.adapter-')), []);
+      assert.deepEqual(readInstalled(home).components.demo, { version: '1.0.0', enabled: true });
+      const calls = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      assert.deepEqual(calls.map((c) => `${c.version}:${c.action}`), [
+        '1.0.0:snapshot', '1.1.0:install', '1.1.0:status', '1.0.0:restore',
+      ]);
+    };
+
+    fs.rmSync(logFile, { force: true });
+    await assert.rejects(
+      installOrUpdate('demo', '', {
+        fsImpl: {
+          ...fs,
+          cpSync(source, destination, options) {
+            if (path.basename(destination).startsWith('.adapter-next-')) {
+              fs.mkdirSync(destination, { recursive: true });
+              fs.writeFileSync(path.join(destination, 'partial.txt'), 'partial');
+              throw new Error('injected staged cache copy failure');
+            }
+            return fs.cpSync(source, destination, options);
+          },
+        },
+      }),
+      /injected staged cache copy failure/,
+    );
+    assertRolledBack();
+
+    fs.rmSync(logFile, { force: true });
+    let observedRemovedCache = false;
+    await assert.rejects(
+      installOrUpdate('demo', '', {
+        fsImpl: {
+          ...fs,
+          renameSync(source, destination) {
+            if (destination === cachedDir && path.basename(source).startsWith('.adapter-next-')) {
+              observedRemovedCache = !fs.existsSync(cachedDir);
+              throw new Error('injected cache swap failure');
+            }
+            return fs.renameSync(source, destination);
+          },
+        },
+      }),
+      /injected cache swap failure/,
+    );
+    assert.equal(observedRemovedCache, true);
+    assertRolledBack();
+  } finally {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

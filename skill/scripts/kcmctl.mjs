@@ -272,50 +272,52 @@ async function downloadPackage(registry, id) {
   return fetchBytes(packageUrl(registry, id));
 }
 
-function installSkill(staging) {
+function installSkill(staging, fsImpl = fs) {
   const nested = path.join(staging, 'kimi-code-monitor');
-  const source = fs.existsSync(path.join(staging, 'MAINTENANCE.md')) ? staging : nested;
-  if (!fs.existsSync(path.join(source, 'MAINTENANCE.md')) || !fs.existsSync(path.join(source, 'scripts', 'kcmctl.mjs'))) {
+  const source = fsImpl.existsSync(path.join(staging, 'MAINTENANCE.md')) ? staging : nested;
+  if (!fsImpl.existsSync(path.join(source, 'MAINTENANCE.md')) || !fsImpl.existsSync(path.join(source, 'scripts', 'kcmctl.mjs'))) {
     throw new Error('技能包缺少 kimi-code-monitor 目录或核心文件');
   }
-  const targetRoot = fs.existsSync(SKILL_ROOT) ? fs.realpathSync(SKILL_ROOT) : SKILL_ROOT;
+  const targetRoot = fsImpl.existsSync(SKILL_ROOT) ? fsImpl.realpathSync(SKILL_ROOT) : SKILL_ROOT;
   const parent = path.dirname(targetRoot);
-  const work = fs.mkdtempSync(path.join(parent, '.kcm-skill-next-'));
+  const work = fsImpl.mkdtempSync(path.join(parent, '.kcm-skill-next-'));
   const next = path.join(work, 'skill');
   const backup = `${targetRoot}.bak-${Date.now()}`;
   try {
-    fs.cpSync(source, next, { recursive: true });
-    if (!fs.existsSync(path.join(next, 'scripts', 'kcmctl.mjs'))) throw new Error('技能包暂存校验失败');
-    fs.renameSync(targetRoot, backup);
+    fsImpl.cpSync(source, next, { recursive: true });
+    if (!fsImpl.existsSync(path.join(next, 'scripts', 'kcmctl.mjs'))) throw new Error('技能包暂存校验失败');
+    fsImpl.renameSync(targetRoot, backup);
     try {
-      fs.renameSync(next, targetRoot);
+      fsImpl.renameSync(next, targetRoot);
     } catch (error) {
-      fs.renameSync(backup, targetRoot);
+      fsImpl.renameSync(backup, targetRoot);
       throw error;
     }
-    fs.rmSync(backup, { recursive: true, force: true });
+    fsImpl.rmSync(backup, { recursive: true, force: true });
   } finally {
-    fs.rmSync(work, { recursive: true, force: true });
+    fsImpl.rmSync(work, { recursive: true, force: true });
   }
 }
 
-async function installOrUpdate(id, app) {
+export async function installOrUpdate(id, app, { fsImpl = fs } = {}) {
   assertValidComponentId(id);
   const registry = await loadRegistry();
   const remote = getComponent(registry.components, id);
   if (!remote) throw new Error(`注册表中不存在组件：${id}`);
   const installed = migrateInstalled('', app);
   const previous = getComponent(installed.components, id);
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), `kcm-${id}-`));
+  const work = fsImpl.mkdtempSync(path.join(os.tmpdir(), `kcm-${id}-`));
   const staging = path.join(work, 'package');
   const snapshot = path.join(work, 'snapshot');
   const cacheDir = id === 'skill' ? '' : cachedAdapterDir(id);
+  const cacheParent = cacheDir ? path.dirname(cacheDir) : '';
+  const nextCache = cacheDir ? path.join(cacheParent, `.adapter-next-${process.pid}`) : '';
   const cacheBackup = path.join(work, 'cache-backup');
   const previousAdapterDir = id === 'skill' ? '' : resolveAdapterDir(id, previous?.version || '');
   const rollbackAdapterDir = previousAdapterDir || staging;
   let snapshotTaken = false;
   let cacheBackedUp = false;
-  let cacheReplaced = false;
+  let cacheSwapStarted = false;
   try {
     const bytes = await downloadPackage(registry, id);
     if (sha256(bytes) !== remote.sha256) throw new Error(`${id} 组件包 SHA-256 不匹配`);
@@ -323,7 +325,7 @@ async function installOrUpdate(id, app) {
     if (manifest.id !== id || manifest.version !== remote.version) throw new Error(`${id} 包内版本与注册表不一致`);
     const enabled = id === 'skill' ? true : previous ? previous.enabled === true : manifest.defaultEnabled === true;
     if (id === 'skill') {
-      installSkill(staging);
+      installSkill(staging, fsImpl);
     } else {
       runAdapter(id, 'snapshot', { app, snapshot, dir: rollbackAdapterDir });
       snapshotTaken = true;
@@ -334,23 +336,25 @@ async function installOrUpdate(id, app) {
       if (typeof check.actual.enabled === 'boolean' && check.actual.enabled !== enabled) {
         throw new Error(`${id} 安装后开关状态不符：期望${enabled ? '开启' : '关闭'}`);
       }
-      if (fs.existsSync(cacheDir)) {
-        fs.cpSync(cacheDir, cacheBackup, { recursive: true });
+      fsImpl.rmSync(nextCache, { recursive: true, force: true });
+      fsImpl.mkdirSync(cacheParent, { recursive: true });
+      fsImpl.cpSync(staging, nextCache, { recursive: true });
+      if (fsImpl.existsSync(cacheDir)) {
+        fsImpl.cpSync(cacheDir, cacheBackup, { recursive: true });
         cacheBackedUp = true;
       }
-      fs.rmSync(cacheDir, { recursive: true, force: true });
-      fs.mkdirSync(path.dirname(cacheDir), { recursive: true });
-      fs.cpSync(staging, cacheDir, { recursive: true });
-      cacheReplaced = true;
+      cacheSwapStarted = true;
+      fsImpl.rmSync(cacheDir, { recursive: true, force: true });
+      fsImpl.renameSync(nextCache, cacheDir);
     }
     setOwn(installed.components, id, { version: remote.version, enabled });
     writeInstalled(installed);
     return { id, version: remote.version, enabled, previousVersion: previous?.version || null };
   } catch (error) {
-    if (cacheReplaced) {
+    if (cacheSwapStarted) {
       try {
-        fs.rmSync(cacheDir, { recursive: true, force: true });
-        if (cacheBackedUp) fs.cpSync(cacheBackup, cacheDir, { recursive: true });
+        fsImpl.rmSync(cacheDir, { recursive: true, force: true });
+        if (cacheBackedUp) fsImpl.cpSync(cacheBackup, cacheDir, { recursive: true });
       } catch (cacheError) {
         error.message += `；适配器缓存恢复失败：${cacheError.message}`;
       }
@@ -364,7 +368,8 @@ async function installOrUpdate(id, app) {
     }
     throw error;
   } finally {
-    fs.rmSync(work, { recursive: true, force: true });
+    if (nextCache) fsImpl.rmSync(nextCache, { recursive: true, force: true });
+    fsImpl.rmSync(work, { recursive: true, force: true });
   }
 }
 
