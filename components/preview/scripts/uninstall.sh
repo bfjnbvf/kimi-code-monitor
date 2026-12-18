@@ -1,25 +1,12 @@
 #!/usr/bin/env bash
+# 已隔离的旧版独立卸载脚本：不再执行任何删除或页面改写。
+# 旧实现不会清理 index.html.bak-kfp，也无法区分其他组件注入与客户端升级后的新页面。
+# 请统一使用组件适配器（源码与打包目录均可直接运行）：
+#   node components/preview/adapter.mjs uninstall [--app <客户端目录>]
+# 或通过组件执行器：
+#   node skill/scripts/kcmctl.mjs uninstall preview [--app <客户端目录>]
 set -euo pipefail
 
-APP_DIR="/Applications/Kimi Code.app"
-if [[ "${1:-}" == "--app" && -n "${2:-}" ]]; then
-  APP_DIR="$2"
-elif [[ ! -d "$APP_DIR" && -d "$HOME/Applications/Kimi Code.app" ]]; then
-  APP_DIR="$HOME/Applications/Kimi Code.app"
-fi
-
-DESKTOP_DIST="$APP_DIR/Contents/Resources/desktop-dist"
-INDEX_HTML="$DESKTOP_DIST/index.html"
-TARGET_DIR="$DESKTOP_DIST/kfp"
-
-if [[ -f "$INDEX_HTML" ]]; then
-  perl -0pi -e 's#\s*<script src="/kfp/kfp\.js[^"]*"></script>##g' "$INDEX_HTML"
-  echo "已移除预览脚本引用"
-fi
-
-if [[ -d "$TARGET_DIR" ]]; then
-  rm -rf "$TARGET_DIR"
-  echo "已删除补丁目录：$TARGET_DIR"
-fi
-
-echo "还原完成，请重载客户端。"
+echo "已停用：preview/scripts/uninstall.sh 是旧版独立卸载脚本，会残留 index.html.bak-kfp，已隔离禁用。" >&2
+echo "请改用组件适配器：node components/preview/adapter.mjs uninstall [--app <客户端目录>]" >&2
+exit 1
