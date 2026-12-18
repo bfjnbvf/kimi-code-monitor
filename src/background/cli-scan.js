@@ -97,11 +97,14 @@ export async function refreshCliUsage(options = {}) {
           [KimiCliUsage.SESSIONS_STORAGE_KEY]: result.sessions,
           [KimiCliUsage.STATE_STORAGE_KEY]: state
         });
-        // 授权了 .kimi-code 根目录时才有：次级模型（子代理）的真实模型名
+        // 授权了 .kimi-code 根目录且配置了次级模型时才有；
+        // 换目录/清空配置后结果为空，必须移除旧键，避免沿用上一个目录的次级模型
         if (result.secondaryModel) {
           await chrome.storage.local.set({
             [KimiCliUsage.SECONDARY_MODEL_STORAGE_KEY]: result.secondaryModel
           });
+        } else {
+          await chrome.storage.local.remove(KimiCliUsage.SECONDARY_MODEL_STORAGE_KEY);
         }
       });
       broadcastCliUsageState('cli.usage.updated');
@@ -136,6 +139,7 @@ export async function disconnectCliUsage() {
     KimiCliUsage.HOURLY_STORAGE_KEY,
     KimiCliUsage.INDEX_STORAGE_KEY,
     KimiCliUsage.SESSIONS_STORAGE_KEY,
+    KimiCliUsage.SECONDARY_MODEL_STORAGE_KEY,
     KimiCliUsage.STATE_STORAGE_KEY
   ]);
   broadcastCliUsageState('cli.usage.disconnected');

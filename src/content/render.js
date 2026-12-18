@@ -13,6 +13,8 @@ import {
   formatPercentage,
   aggregateSpeed,
   formatTokenCount,
+  getOwnKey,
+  hasOwnKey,
   listDayKeysBetween,
   statusAppearance,
   sumUsageBetween,
@@ -367,7 +369,7 @@ export function renderChart() {
     let cacheRead = 0;
     for (let i = 23; i >= 0; i -= 1) {
       const key = usageHourKey(new Date(Date.now() - i * 3_600_000));
-      const bucket = panel.usageHourlyCache[key];
+      const bucket = getOwnKey(panel.usageHourlyCache, key);
       const tokens = bucket ? bucket.input + bucket.output : 0;
       columns.push({
         label: `${key.slice(5, 10)} ${key.slice(11)}:00`,
@@ -383,7 +385,7 @@ export function renderChart() {
     // 7d/30d 按本地自然日分柱
     sum = sumUsageBetween(panel.usageDailyCache, startKey, endKey);
     columns = listDayKeysBetween(startKey, endKey).map((key) => {
-      const bucket = panel.usageDailyCache[key];
+      const bucket = getOwnKey(panel.usageDailyCache, key);
       return {
         label: key.slice(5),
         tokens: bucket ? bucket.input + bucket.output : 0,
@@ -571,9 +573,12 @@ export function renderExternal() {
     panel.els.externalList.innerHTML = `<div class="ksb-external-empty">${emptyText}</div>`;
     return;
   }
-  // 同一 provider 多个账户时，用 key 尾号区分
-  const nameCounts = {};
-  for (const p of visible) nameCounts[p.name] = (nameCounts[p.name] || 0) + 1;
+  // 同一 provider 多个账户时，用 key 尾号区分；供应商名来自外部配置，用无原型字典计数
+  const nameCounts = Object.create(null);
+  for (const p of visible) {
+    const name = typeof p?.name === 'string' ? p.name : '';
+    nameCounts[name] = (getOwnKey(nameCounts, name) || 0) + 1;
+  }
   const valueHtml = (provider) => {
     // 失败沿用上次成功的数字：类型前缀位置换成这串数字的年龄（如「3 分钟前 ¥6.70」），
     // 失败原因在悬停里；从未成功过才显示「获取失败」
@@ -594,7 +599,7 @@ export function renderExternal() {
   };
   panel.els.externalList.innerHTML = visible
     .map((provider) => {
-      const label = nameCounts[provider.name] > 1
+      const label = getOwnKey(nameCounts, provider.name) > 1
         ? `${escapeHtml(provider.name)} ·${escapeHtml(provider.keyTail)}`
         : escapeHtml(provider.name);
       const formatted = formatExternalValue(provider);
@@ -622,7 +627,7 @@ export const STAT_DEFS = {
           ? t(STATUS_SHORT[panel.statusLevel] || STATUS_SHORT.loading)
           : t('需连接 CLI');
       }
-      const bucket = panel.usageDailyCache[usageDayKey(new Date())];
+      const bucket = getOwnKey(panel.usageDailyCache, usageDayKey(new Date()));
       const total = bucket ? bucket.input + bucket.output : 0;
       return total > 0 ? formatTokenCount(total) : '--';
     }
@@ -708,7 +713,9 @@ export function renderPetStats() {
   if (!panel.els?.petTotal) return;
   // 缓存提醒接管四槽时不要用「今日消耗 / 数字」覆盖
   if (panel.cacheHint?.painted) return;
-  const def = STAT_DEFS[panel.widgetConfig.modules.pet?.stat] || STAT_DEFS.daily;
+  const def = (hasOwnKey(STAT_DEFS, panel.widgetConfig.modules.pet?.stat)
+    ? STAT_DEFS[panel.widgetConfig.modules.pet?.stat]
+    : null) || STAT_DEFS.daily;
   if (panel.els.petLabel) panel.els.petLabel.textContent = t(def.display || def.label);
   paintStatValue(panel.els.petTotalText || panel.els.petTotal, def, panel.els.petRefresh);
 }
@@ -718,7 +725,7 @@ export function renderPetStats() {
 export function renderHeaderStat() {
   if (!panel.els?.headerStatValue) return;
   const key = panel.widgetConfig.modules.header?.stat || 'balance';
-  const def = STAT_DEFS[key] || STAT_DEFS.balance;
+  const def = (hasOwnKey(STAT_DEFS, key) ? STAT_DEFS[key] : null) || STAT_DEFS.balance;
   if (panel.els.headerStatLabel) panel.els.headerStatLabel.textContent = t(def.display || def.label);
   // 可点标记跟着「点击数据跳转」的设置走（与宠物小球同一套语义）：
   // 配了 none 就不可点，配了目标就整颗药丸可点

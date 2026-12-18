@@ -7,6 +7,32 @@ function toNonNegativeInteger(value) {
   return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
 }
 
+/* ---------- 外部名称（模型 / 代理 / 会话 id）作键的安全字典读写 ---------- */
+
+function hasOwnKey(object, key) {
+  return object != null && Object.hasOwn(object, key);
+}
+
+function getOwnKey(object, key) {
+  return hasOwnKey(object, key) ? object[key] : undefined;
+}
+
+// 普通对象上的 '__proto__' 赋值会走 Object.prototype 的 setter 改原型而非建自有键；
+// 用 defineProperty 保证无论目标是 {} 还是 Object.create(null) 都落为自有数据属性。
+function setOwnKey(object, key, value) {
+  if (key === '__proto__') {
+    Object.defineProperty(object, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true
+    });
+  } else {
+    object[key] = value;
+  }
+  return value;
+}
+
 function firstDefined(source, keys) {
   for (const key of keys) {
     if (source?.[key] != null) return source[key];
@@ -92,7 +118,10 @@ function modelKeyOf(model, modelAlias = '') {
  *  （mergeModelUsage 的 mapKey / modelKeyOf）。 */
 function addModelUsage(models, model, usage) {
   const key = typeof model === 'string' && model.trim() ? model.trim() : '';
-  const bucket = models[key] || (models[key] = { ...emptyUsageBucket(), records: 0 });
+  let bucket = getOwnKey(models, key);
+  if (!bucket || typeof bucket !== 'object') {
+    bucket = setOwnKey(models, key, { ...emptyUsageBucket(), records: 0 });
+  }
   addUsageToBucket(bucket, usage);
   bucket.records += 1;
   return key;
@@ -103,7 +132,10 @@ function addModelUsage(models, model, usage) {
 function mergeModelUsage(target, source, mapKey = null) {
   for (const [model, bucket] of Object.entries(source || {})) {
     const key = mapKey ? mapKey(model) : model;
-    const into = target[key] || (target[key] = { ...emptyUsageBucket(), records: 0 });
+    let into = getOwnKey(target, key);
+    if (!into || typeof into !== 'object') {
+      into = setOwnKey(target, key, { ...emptyUsageBucket(), records: 0 });
+    }
     into.input += toNonNegativeInteger(bucket?.input);
     into.output += toNonNegativeInteger(bucket?.output);
     into.cacheRead += toNonNegativeInteger(bucket?.cacheRead);
@@ -175,7 +207,7 @@ function pruneHourlyUsage(hourly, keepDays = 2, now = new Date()) {
   const cutoffKey = `${usageDayKey(cutoff)}T00`;
   const next = {};
   for (const [key, bucket] of Object.entries(hourly || {})) {
-    if (key >= cutoffKey) next[key] = bucket;
+    if (key >= cutoffKey) setOwnKey(next, key, bucket);
   }
   return next;
 }
@@ -187,7 +219,7 @@ function pruneDailyUsage(daily, keepDays = 90, now = new Date()) {
   const cutoffKey = usageDayKey(cutoff);
   const next = {};
   for (const [key, bucket] of Object.entries(daily || {})) {
-    if (key >= cutoffKey) next[key] = bucket;
+    if (key >= cutoffKey) setOwnKey(next, key, bucket);
   }
   return next;
 }
@@ -207,15 +239,46 @@ function sumUsageBetween(daily, startKey, endKey) {
   return total;
 }
 
-// 枚举范围内的每个本地日 key（含端点），无记录的日期也会列出，供图表补零
+// 单次按天枚举的最大跨度（含端点）：覆盖完整闰年，超出即拒绝，
+// 避免 '0001-01-01'..'9999-12-31' 这类极端范围逐日推进卡死页面
+const MAX_DAY_RANGE = 366;
+const DAY_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MS_PER_DAY = 86_400_000;
+
+// 严格解析本地日历日 'YYYY-MM-DD'：拒绝非补零格式与 2 月 30 日等不存在的日期。
+// 取正午构造以避开部分时区午夜 DST 跳变；setFullYear 还原 0-99 年不被映射到 1900 年。
+function parseDayKey(key) {
+  if (typeof key !== 'string') return null;
+  const match = DAY_KEY_RE.exec(key);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(0);
+  date.setHours(12, 0, 0, 0);
+  date.setFullYear(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    return null;
+  }
+  return date;
+}
+
+function dayKeySpan(start, end) {
+  return Math.round((
+    Date.UTC(end.getFullYear(), end.getMonth(), end.getDate())
+    - Date.UTC(start.getFullYear(), start.getMonth(), start.getDate())
+  ) / MS_PER_DAY);
+}
+
+// 枚举范围内的每个本地日 key（含端点），无记录的日期也会列出，供图表补零。
+// 非法格式、不存在的日期、start > end 或跨度超过 MAX_DAY_RANGE 时返回空数组。
 function listDayKeysBetween(startKey, endKey) {
-  const parse = (key) => {
-    const [y, m, d] = String(key).split('-').map(Number);
-    return new Date(y, (m || 1) - 1, d || 1);
-  };
+  const start = parseDayKey(startKey);
+  const end = parseDayKey(endKey);
+  if (!start || !end || start > end || dayKeySpan(start, end) >= MAX_DAY_RANGE) return [];
   const keys = [];
-  const end = parse(endKey);
-  for (let d = parse(startKey); d <= end; d.setDate(d.getDate() + 1)) {
+  for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
     keys.push(usageDayKey(d));
   }
   return keys;
@@ -225,16 +288,21 @@ function listDayKeysBetween(startKey, endKey) {
 // 只依赖按天桶的 input/output，旧格式桶缺失字段按 0 处理。
 function buildHeatmapData(daily, endKey, dayCount = 90) {
   const source = daily && typeof daily === 'object' ? daily : {};
-  const count = Math.max(1, Math.floor(Number(dayCount)) || 90);
-  const [y, m, d] = String(endKey).split('-').map(Number);
-  const end = new Date(y, (m || 1) - 1, d || 1);
+  const requested = Number(dayCount);
+  const count = Number.isFinite(requested) && requested > 0
+    ? Math.min(MAX_DAY_RANGE, Math.floor(requested))
+    : (requested === 0 ? 0 : 90);
+  const end = parseDayKey(endKey);
+  if (!end || count === 0) {
+    return { weeks: [], maxTotal: 0, thresholds: [0, 0, 0, 0] };
+  }
   const cells = [];
   let maxTotal = 0;
   for (let i = count - 1; i >= 0; i -= 1) {
     const date = new Date(end);
     date.setDate(date.getDate() - i);
     const key = usageDayKey(date);
-    const bucket = source[key];
+    const bucket = getOwnKey(source, key);
     const total = toNonNegativeInteger(bucket?.input) + toNonNegativeInteger(bucket?.output);
     if (total > maxTotal) maxTotal = total;
     // getDay()：0=周日 … 6=周六；换算成周一起头的列内序号（周一=0）
@@ -488,7 +556,10 @@ export {
   emptyUsageBucket,
   formatTokenCount,
   formatPercentage,
+  getOwnKey,
+  hasOwnKey,
   listDayKeysBetween,
+  MAX_DAY_RANGE,
   mergeModelUsage,
   modelKeyOf,
   modelRows,
@@ -498,6 +569,7 @@ export {
   pruneHourlyUsage,
   quotaPercentage,
   SECONDARY_MODEL_PLACEHOLDER,
+  setOwnKey,
   statusAppearance,
   sumModelBuckets,
   sumUsageBetween,

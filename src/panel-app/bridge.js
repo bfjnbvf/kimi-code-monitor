@@ -26,7 +26,14 @@
  * push 早于面板装配完成时先入队，markBridgeReady 后按序补发。
  */
 
-import { normalizeUsage, toNonNegativeInteger, totalInputTokens, usageHourKey } from '../metrics.js';
+import {
+  getOwnKey,
+  normalizeUsage,
+  setOwnKey,
+  toNonNegativeInteger,
+  totalInputTokens,
+  usageHourKey
+} from '../metrics.js';
 import { stepEventKey } from '../transcript.js';
 import { selectQuotaPeriod } from '../quota-plans.js';
 import { noteStepUsage, mergeDaily, hasAccumulated, accumulatedRevision } from './accumulate.js';
@@ -195,7 +202,7 @@ function handleStepCompleted(payload, agentId) {
 function noteReplayedStep(payload, agentId) {
   registerSessionAgent(agentId);
   const model = payload.model || payload.modelAlias;
-  if (typeof model === 'string' && model.trim()) panel.agentModelHint[agentId] = model.trim();
+  if (typeof model === 'string' && model.trim()) setOwnKey(panel.agentModelHint, agentId, model.trim());
 }
 
 // agent.status.updated 的收敛逻辑（session.js handleAgentStatus）
@@ -385,8 +392,10 @@ function handleUsageDaily(msg) {
   // 按会话（代理 × 模型）汇总：切会话时的本地底数。技能重扫后文件内容变化，
   // 下一轮轮询就会把新汇总推上来
   panel.cliSessionSummary = msg.sessions && typeof msg.sessions === 'object' ? msg.sessions : {};
-  panel.secondaryModelName = typeof msg.secondaryModel === 'string' ? msg.secondaryModel : '';
   panel.cliUsageConnected = msg.connected !== false;
+  panel.secondaryModelName = panel.cliUsageConnected && typeof msg.secondaryModel === 'string'
+    ? msg.secondaryModel
+    : '';
   // loader 的状态行读这个标记区分「文件已载入」与「已进渲染层」
   try {
     globalThis.__kcmDebug = { ...globalThis.__kcmDebug, usageDailyOk: true };
@@ -405,7 +414,7 @@ function handleUsageDaily(msg) {
 /** 本地按会话汇总（usage-daily.js 的 sessions 字段）→ 面板底数。
  *  agentsOnly：总量已有来源（服务器快照）时只补「代理 × 模型」的拆分。 */
 function applySessionSeed(sid, { agentsOnly = false } = {}) {
-  const seed = panel.cliSessionSummary?.[sid];
+  const seed = getOwnKey(panel.cliSessionSummary, sid);
   if (!seed || typeof seed !== 'object') return false;
   if (!agentsOnly) {
     // 汇总的 input 含缓存读（与文件扫描同口径），面板的 inputTokens 只记非缓存
@@ -422,10 +431,10 @@ function applySessionSeed(sid, { agentsOnly = false } = {}) {
   const names = Object.keys(agents).sort((a, b) => {
     if (a === 'main') return -1;
     if (b === 'main') return 1;
-    return (agents[a]?.firstAt || 0) - (agents[b]?.firstAt || 0);
+    return (getOwnKey(agents, a)?.firstAt || 0) - (getOwnKey(agents, b)?.firstAt || 0);
   });
   for (const name of names.length ? names : ['main']) {
-    seedSessionAgent(name, agents[name]?.models);
+    seedSessionAgent(name, getOwnKey(agents, name)?.models);
   }
   return true;
 }
@@ -454,7 +463,7 @@ export function refreshDailyChart() {
 
 function handleStatus(msg) {
   if (typeof msg.sessionId === 'string' && msg.sessionId) currentSessionId = msg.sessionId;
-  setAgentStatus(STATUS_MAP[msg.status] || 'idle');
+  setAgentStatus(getOwnKey(STATUS_MAP, msg.status) || 'idle');
 }
 
 /** 服务器快照的 usage 是否可用：全零一律当「没拿到」。
@@ -496,6 +505,12 @@ function cachePanelState(sid) {
   }
 }
 
+function copyOwnKeys(target, source) {
+  for (const key of Object.keys(source || {})) {
+    setOwnKey(target, key, source[key]);
+  }
+}
+
 /** 切回时恢复该会话的面板状态；没有存过返回 false */
 function restorePanelState(sid) {
   const cached = panelSessionCache.get(sid);
@@ -517,11 +532,11 @@ function restorePanelState(sid) {
   turnDurations.length = 0;
   turnDurations.push(...cached.turnDurations);
   Object.keys(agentTotals).forEach((key) => delete agentTotals[key]);
-  Object.assign(agentTotals, cached.agentTotals);
+  copyOwnKeys(agentTotals, cached.agentTotals);
   Object.keys(panel.agentModels).forEach((key) => delete panel.agentModels[key]);
-  Object.assign(panel.agentModels, cached.agentModels || {});
+  copyOwnKeys(panel.agentModels, cached.agentModels);
   Object.keys(panel.agentModelHint).forEach((key) => delete panel.agentModelHint[key]);
-  Object.assign(panel.agentModelHint, cached.agentModelHint || {});
+  copyOwnKeys(panel.agentModelHint, cached.agentModelHint);
   sessionAgentOrder.length = 0;
   sessionAgentOrder.push(...cached.sessionAgentOrder);
   // 计时起点由调用方在 setAgentStatus 之后恢复（状态切换会重置它）
