@@ -65,6 +65,7 @@ export async function loadUsageDaily({ refreshIfStale = false } = {}) {
     panel.cliUsageConnected = false;
     panel.secondaryModelName = '';
     renderChart();
+    renderAgents();
     renderStatSlots();
   }
 }

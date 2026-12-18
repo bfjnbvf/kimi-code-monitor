@@ -188,7 +188,7 @@ function formatPercentage(value, decimals = 1) {
 // 用本地时区而非 UTC：「今日消耗」以用户本地午夜为界，东八区清晨的用量不再算进昨天。
 function usageDayKey(date = new Date()) {
   const d = date instanceof Date ? date : new Date(date);
-  const year = d.getFullYear();
+  const year = String(d.getFullYear()).padStart(4, '0');
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
@@ -245,8 +245,26 @@ const MAX_DAY_RANGE = 366;
 const DAY_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MS_PER_DAY = 86_400_000;
 
-// 严格解析本地日历日 'YYYY-MM-DD'：拒绝非补零格式与 2 月 30 日等不存在的日期。
-// 取正午构造以避开部分时区午夜 DST 跳变；setFullYear 还原 0-99 年不被映射到 1900 年。
+// 构造公历日对应的 UTC 零点：setUTCFullYear 避免 Date.UTC 把 1–99 年映射到 1901–1999；
+// 全程用 UTC 分量运算，不受本地时区 DST 或整日日界线跳变（如 Pacific/Apia 2011-12-30）影响。
+function makeCivilDate(year, month, day) {
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return null;
+  }
+  return date;
+}
+
+function formatCivilDate(date) {
+  const year = String(date.getUTCFullYear()).padStart(4, '0');
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+// 严格解析公历日 'YYYY-MM-DD'：拒绝非补零格式与 2 月 30 日等不存在的日期
 function parseDayKey(key) {
   if (typeof key !== 'string') return null;
   const match = DAY_KEY_RE.exec(key);
@@ -255,31 +273,18 @@ function parseDayKey(key) {
   const month = Number(match[2]);
   const day = Number(match[3]);
   if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
-  const date = new Date(0);
-  date.setHours(12, 0, 0, 0);
-  date.setFullYear(year, month - 1, day);
-  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
-    return null;
-  }
-  return date;
+  return makeCivilDate(year, month, day);
 }
 
-function dayKeySpan(start, end) {
-  return Math.round((
-    Date.UTC(end.getFullYear(), end.getMonth(), end.getDate())
-    - Date.UTC(start.getFullYear(), start.getMonth(), start.getDate())
-  ) / MS_PER_DAY);
-}
-
-// 枚举范围内的每个本地日 key（含端点），无记录的日期也会列出，供图表补零。
+// 枚举范围内的每个公历日 key（含端点），无记录的日期也会列出，供图表补零。
 // 非法格式、不存在的日期、start > end 或跨度超过 MAX_DAY_RANGE 时返回空数组。
 function listDayKeysBetween(startKey, endKey) {
   const start = parseDayKey(startKey);
   const end = parseDayKey(endKey);
-  if (!start || !end || start > end || dayKeySpan(start, end) >= MAX_DAY_RANGE) return [];
+  if (!start || !end || end.getTime() - start.getTime() >= MAX_DAY_RANGE * MS_PER_DAY) return [];
   const keys = [];
-  for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-    keys.push(usageDayKey(d));
+  for (let ms = start.getTime(); ms <= end.getTime(); ms += MS_PER_DAY) {
+    keys.push(formatCivilDate(new Date(ms)));
   }
   return keys;
 }
@@ -296,17 +301,17 @@ function buildHeatmapData(daily, endKey, dayCount = 90) {
   if (!end || count === 0) {
     return { weeks: [], maxTotal: 0, thresholds: [0, 0, 0, 0] };
   }
+  const endMs = end.getTime();
   const cells = [];
   let maxTotal = 0;
   for (let i = count - 1; i >= 0; i -= 1) {
-    const date = new Date(end);
-    date.setDate(date.getDate() - i);
-    const key = usageDayKey(date);
+    const date = new Date(endMs - i * MS_PER_DAY);
+    const key = formatCivilDate(date);
     const bucket = getOwnKey(source, key);
     const total = toNonNegativeInteger(bucket?.input) + toNonNegativeInteger(bucket?.output);
     if (total > maxTotal) maxTotal = total;
-    // getDay()：0=周日 … 6=周六；换算成周一起头的列内序号（周一=0）
-    cells.push({ key, total, weekIndex: (date.getDay() + 6) % 7 });
+    // getUTCDay()：0=周日 … 6=周六；换算成周一起头的列内序号（周一=0）
+    cells.push({ key, total, weekIndex: (date.getUTCDay() + 6) % 7 });
   }
   const thresholds = maxTotal > 0
     ? [0.2, 0.4, 0.6, 0.8].map((fraction) => maxTotal * fraction)

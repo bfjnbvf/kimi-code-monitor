@@ -49,8 +49,9 @@ globalThis.chrome = {
 };
 
 const { refreshCliUsage, disconnectCliUsage } = await import('../src/background/cli-scan.js');
-const { panel, resetMetrics } = await import('../src/content/panel-state.js');
+const { panel, noteAgentUsage, resetMetrics, resetSessionAgents } = await import('../src/content/panel-state.js');
 const { loadUsageDaily, initUsageDaily } = await import('../src/content/usage-daily.js');
+const { renderAgents } = await import('../src/content/render.js');
 const { installBridge, markBridgeReady } = await import('../src/panel-app/bridge.js');
 
 initUsageDaily({ isDisposed: () => false });
@@ -285,6 +286,29 @@ test('loadUsageDaily 仅在已连接时采用存储中的次级模型名', async
   runtimeSendMessage = async () => { throw new Error('SW unavailable'); };
   await loadUsageDaily();
   assert.equal(panel.secondaryModelName, '');
+});
+
+test('状态查询失败时清空次级模型状态并重绘代理行，DOM 不残留旧回退模型名', async () => {
+  const agentsList = { innerHTML: '' };
+  panel.els = { agentsList };
+  try {
+    noteAgentUsage('agent-1', '__secondary__', { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheCreationTokens: 0 });
+    panel.cliUsageConnected = true;
+    panel.secondaryModelName = 'stale-secondary';
+    renderAgents();
+    assert.match(agentsList.innerHTML, /stale-secondary/);
+
+    runtimeSendMessage = async () => { throw new Error('SW unavailable'); };
+    await loadUsageDaily();
+
+    assert.equal(panel.cliUsageConnected, false);
+    assert.equal(panel.secondaryModelName, '');
+    assert.doesNotMatch(agentsList.innerHTML, /stale-secondary/);
+    assert.match(agentsList.innerHTML, /子代理/);
+  } finally {
+    panel.els = null;
+    resetSessionAgents();
+  }
 });
 
 test('bridge 的 usageDaily 消息仅在连接态设置次级模型名', () => {

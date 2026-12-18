@@ -115,6 +115,73 @@ test('buildHeatmapData：非法 endKey 与 0 / 超大窗口安全收敛', () => 
   assert.equal(huge.weeks.flat().length, MAX_DAY_RANGE);
 });
 
+test('listDayKeysBetween：年份 99/100 边界不触发 Date.UTC 映射，输出严格 4 位年份', () => {
+  assert.deepEqual(listDayKeysBetween('0099-12-31', '0100-01-02'), [
+    '0099-12-31',
+    '0100-01-01',
+    '0100-01-02'
+  ]);
+  assert.deepEqual(listDayKeysBetween('0001-01-01', '0001-01-02'), ['0001-01-01', '0001-01-02']);
+  // 0004 是闰年、0099 是平年
+  assert.deepEqual(listDayKeysBetween('0004-02-28', '0004-03-01'), [
+    '0004-02-28',
+    '0004-02-29',
+    '0004-03-01'
+  ]);
+  assert.equal(listDayKeysBetween('0099-01-01', '0100-01-01').length, MAX_DAY_RANGE);
+  assert.deepEqual(listDayKeysBetween('0099-01-01', '0101-01-01'), []);
+
+  for (const key of listDayKeysBetween('0099-12-30', '0100-01-02')) {
+    assert.match(key, /^\d{4}-\d{2}-\d{2}$/);
+  }
+  const earlyDate = new Date(0);
+  earlyDate.setHours(12, 0, 0, 0);
+  earlyDate.setFullYear(99, 0, 5);
+  assert.equal(usageDayKey(earlyDate), '0099-01-05');
+
+  const series = buildBarSeries({}, '0099-12-31', '0100-01-02');
+  assert.deepEqual(series.items.map((item) => item.key), ['0099-12-31', '0100-01-01', '0100-01-02']);
+});
+
+test('listDayKeysBetween：跨 99/100 年的超限历史范围同样立即拒绝', () => {
+  const startedAt = performance.now();
+  assert.deepEqual(listDayKeysBetween('0099-01-01', '1899-12-31'), []);
+  assert.deepEqual(listDayKeysBetween('0001-01-01', '0100-01-01'), []);
+  assert.ok(performance.now() - startedAt < 100, '超限历史范围应立即被拒绝');
+});
+
+test('公历日枚举不受本地时区跳日影响（Pacific/Apia 2011-12-30），热力图日期唯一', () => {
+  assert.deepEqual(listDayKeysBetween('2011-12-29', '2011-12-31'), [
+    '2011-12-29',
+    '2011-12-30',
+    '2011-12-31'
+  ]);
+  assert.deepEqual(listDayKeysBetween('2011-12-30', '2011-12-30'), ['2011-12-30']);
+
+  const apia = buildHeatmapData({
+    '2011-12-29': { input: 10, output: 1, cacheRead: 0 },
+    '2011-12-30': { input: 20, output: 2, cacheRead: 0 },
+    '2011-12-31': { input: 30, output: 3, cacheRead: 0 }
+  }, '2011-12-31', 3);
+  const apiaCells = apia.weeks.flat();
+  assert.deepEqual(apiaCells.map((c) => c.key), ['2011-12-29', '2011-12-30', '2011-12-31']);
+  assert.equal(new Set(apiaCells.map((c) => c.key)).size, 3);
+  assert.deepEqual(apiaCells.map((c) => c.total), [11, 22, 33]);
+  // 2011-12-29（周四）.. 2011-12-31（周六）同属一个周一起头的列
+  assert.deepEqual(apia.weeks.map((w) => w.length), [3]);
+
+  const leap = buildHeatmapData({}, '2024-03-01', 3);
+  assert.deepEqual(leap.weeks.flat().map((c) => c.key), ['2024-02-28', '2024-02-29', '2024-03-01']);
+  assert.deepEqual(leap.weeks.map((w) => w.length), [3]);
+
+  // 跨周日→周一开新列：2011-12-29..2012-01-02（周四..周一）分为 4 + 1 两列
+  const acrossWeek = buildHeatmapData({}, '2012-01-02', 5);
+  assert.deepEqual(acrossWeek.weeks.map((w) => w.map((c) => c.key)), [
+    ['2011-12-29', '2011-12-30', '2011-12-31', '2012-01-01'],
+    ['2012-01-02']
+  ]);
+});
+
 test('分享卡片：极端或非法日期范围快速产出合法 SVG，不出现 NaN/undefined', () => {
   const daily = {
     '2026-08-20': { input: 1000, output: 100, cacheRead: 500 },
