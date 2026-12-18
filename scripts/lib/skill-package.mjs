@@ -18,10 +18,20 @@ function walkFiles(directory) {
   });
 }
 
+// 技能脚本由 esbuild 打包，绝不应残留仓库相对导入；适配器允许保留开发态
+// 动态路径兜底（如 path.resolve(HERE, '../../src/client-app.mjs')），因为在
+// 技能包内优先命中随包分发的同级模块，这里只拦截真正的静态/动态导入语句。
+const REPO_IMPORT_RE = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)['"`][^'"`]*\.\.\/\.\.\/src\//;
+
 function assertSelfContained(skillRoot) {
+  const scriptsPrefix = `${path.join(skillRoot, 'scripts')}${path.sep}`;
   for (const file of walkFiles(skillRoot)) {
     if (!file.endsWith('.mjs')) continue;
-    if (fs.readFileSync(file, 'utf8').includes('../../src/')) {
+    const text = fs.readFileSync(file, 'utf8');
+    const containsRepoImport = file.startsWith(scriptsPrefix)
+      ? text.includes('../../src/')
+      : REPO_IMPORT_RE.test(text);
+    if (containsRepoImport) {
       throw new Error(`技能脚本仍含开发仓库相对引用：${file}`);
     }
   }

@@ -99,6 +99,7 @@ async function createRelayHarness({
         relayedMessages.push({ tabId, message });
         const tab = currentTabs.find((item) => item.id === tabId);
         return dispatchToListeners(listeners, message, {
+          id: EXT_ID,
           tab: { id: tabId, url: tab?.url },
           url: tab?.url
         });
@@ -175,6 +176,7 @@ async function createRelayHarness({
         getURL: (p) => `chrome-extension://${EXT_ID}/${p}`,
         onMessage: { addListener: (fn) => listeners.push(fn) },
         sendMessage: (message) => dispatchToBackground(message, {
+          id: EXT_ID,
           tab: { id: tab.id, url: tab.url },
           url: tab.url
         })
@@ -214,6 +216,7 @@ async function createRelayHarness({
     runtime: {
       id: EXT_ID,
       sendMessage: (message) => dispatchToBackground(message, {
+        id: EXT_ID,
         url: `chrome-extension://${EXT_ID}/popup.html`
       })
     }
@@ -234,7 +237,7 @@ async function createRelayHarness({
     },
     fromContent(tabId, message) {
       const tab = currentTabs.find((item) => item.id === tabId);
-      return dispatchToBackground(message, { tab: { id: tabId, url: tab?.url }, url: tab?.url });
+      return dispatchToBackground(message, { id: EXT_ID, tab: { id: tabId, url: tab?.url }, url: tab?.url });
     },
     fromSender(message, sender) {
       return dispatchToBackground(message, sender);
@@ -328,13 +331,13 @@ test('tidy.lab.ensure 保留来源校验：内容脚本、未授权站点与他�
 
     const fromEvilWeb = await harness.fromSender(
       { type: 'tidy.lab.ensure' },
-      { url: 'https://evil.example.com/', tab: { id: 9, url: 'https://evil.example.com/' } }
+      { id: EXT_ID, url: 'https://evil.example.com/', tab: { id: 9, url: 'https://evil.example.com/' } }
     );
     assert.equal(fromEvilWeb?.code, 'UNTRUSTED_SENDER');
 
     const fromOtherExt = await harness.fromSender(
       { type: 'tidy.lab.ensure' },
-      { url: 'chrome-extension://other-extension/popup.html', tab: { id: 10 } }
+      { id: 'other-extension', url: 'chrome-extension://other-extension/popup.html', tab: { id: 10 } }
     );
     assert.equal(fromOtherExt?.code, 'UNTRUSTED_SENDER');
 
@@ -344,7 +347,7 @@ test('tidy.lab.ensure 保留来源校验：内容脚本、未授权站点与他�
     // 扩展选项页以标签页打开（sender 带 tab + 自身扩展 URL）仍应放行
     const fromOptionsTab = await harness.fromSender(
       { type: 'tidy.lab.ensure' },
-      { url: `chrome-extension://${EXT_ID}/popup.html`, tab: { id: 11, url: `chrome-extension://${EXT_ID}/popup.html` } }
+      { id: EXT_ID, url: `chrome-extension://${EXT_ID}/popup.html`, tab: { id: 11, url: `chrome-extension://${EXT_ID}/popup.html` } }
     );
     assert.deepEqual({ ...fromOptionsTab }, { ok: true, changed: true, reloading: true });
   } finally {
