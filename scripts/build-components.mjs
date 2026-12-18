@@ -1,91 +1,124 @@
+// 组件发行构建：先构建 preview，再统一产出技能与全部组件 ZIP，并写入不可变 Release 资产注册表。
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import { parseRegistry } from '../src/component-registry.mjs';
+import { isMainModule } from './lib/is-main.mjs';
+import { ensurePreviewBuilt } from './lib/preview.mjs';
+import { stagePanel, stagePet, stagePreview, readComponentManifest } from './lib/component-stages.mjs';
+import { packSkill } from './lib/skill-package.mjs';
+import { zipDirectory, readZip } from './lib/zip.mjs';
+import { componentReleaseFields, assertImmutableComponentEntry, normalizeReleaseTag } from './lib/release-urls.mjs';
+import { updateSha256Sums } from './lib/sha256sums.mjs';
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const RELEASES = path.join(ROOT, 'releases');
-const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
-const ref = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+const DEFAULT_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const COMPONENT_IDS = ['skill', 'panel', 'pet', 'preview'];
 
-function component(id) {
-  return JSON.parse(fs.readFileSync(path.join(ROOT, 'components', id, 'component.json'), 'utf8'));
+function sha256File(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-function zipDir(id, source, version) {
-  const directory = path.join(RELEASES, id);
-  fs.mkdirSync(directory, { recursive: true });
-  const output = path.join(directory, `kcm-${id}-v${version}.zip`);
-  fs.rmSync(output, { force: true });
-  execFileSync('zip', ['-rq', '-X', output, '.', '-x', '*.DS_Store'], { cwd: source });
-  return output;
+function resolveGitRef(root) {
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
 }
 
-fs.mkdirSync(RELEASES, { recursive: true });
-const panelStage = fs.mkdtempSync(path.join(ROOT, '.component-panel-'));
-const petStage = fs.mkdtempSync(path.join(ROOT, '.component-pet-'));
-const previewStage = fs.mkdtempSync(path.join(ROOT, '.component-preview-'));
-try {
-  fs.cpSync(path.join(ROOT, 'dist-patch'), panelStage, { recursive: true });
-  for (const name of ['component.json', 'adapter.mjs']) fs.copyFileSync(path.join(ROOT, 'components/panel', name), path.join(panelStage, name));
-  fs.copyFileSync(path.join(ROOT, 'src/client-app.mjs'), path.join(panelStage, 'client-app.mjs'));
-  const panelZip = zipDir('panel', panelStage, manifest.version);
+export async function buildComponents({
+  root = DEFAULT_ROOT,
+  tag,
+  ref,
+  releasesDir,
+  updateChecksums = true,
+} = {}) {
+  const absoluteRoot = path.resolve(root);
+  const manifest = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'manifest.json'), 'utf8'));
+  const releaseTag = normalizeReleaseTag(tag || process.env.KCM_RELEASE_TAG, manifest.version);
+  const commitRef = ref || resolveGitRef(absoluteRoot);
+  if (!/^[a-f0-9]{40}$/.test(commitRef)) throw new Error(`无效的源码 commit ref：${commitRef}`);
+  const targetReleases = path.resolve(releasesDir || path.join(absoluteRoot, 'releases'));
+  fs.mkdirSync(targetReleases, { recursive: true });
 
-  for (const name of ['component.json', 'adapter.mjs']) fs.copyFileSync(path.join(ROOT, 'components/pet', name), path.join(petStage, name));
-  fs.copyFileSync(path.join(ROOT, 'src/client-app.mjs'), path.join(petStage, 'client-app.mjs'));
-  await build({
-    entryPoints: [path.join(ROOT, 'skill/scripts/pet-manager.mjs')],
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'node18',
-    sourcemap: false,
-    logLevel: 'warning',
-    outfile: path.join(petStage, 'pet-manager.mjs'),
-  });
-  const petVersion = component('pet').version;
-  const petZip = zipDir('pet', petStage, petVersion);
+  // preview 必须先构建：技能包内嵌适配器与 preview 组件包共用同一份 kfp.js 字节。
+  const previewArtifact = await ensurePreviewBuilt({ root: absoluteRoot });
+  const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-components-'));
+  try {
+    const skill = await packSkill({ root: absoluteRoot, previewArtifact, releasesDir: targetReleases });
 
-  execFileSync('npm', ['run', 'build'], { cwd: path.join(ROOT, 'components/preview'), stdio: 'inherit' });
-  for (const name of ['component.json', 'adapter.mjs']) fs.copyFileSync(path.join(ROOT, 'components/preview', name), path.join(previewStage, name));
-  fs.copyFileSync(path.join(ROOT, 'src/client-app.mjs'), path.join(previewStage, 'client-app.mjs'));
-  fs.copyFileSync(path.join(ROOT, 'components/preview/dist/kfp.js'), path.join(previewStage, 'kfp.js'));
-  fs.cpSync(path.join(ROOT, 'components/preview/node_modules/docxodus/dist/wasm'), path.join(previewStage, 'wasm'), { recursive: true });
-  const previewVersion = component('preview').version;
-  const previewZip = zipDir('preview', previewStage, previewVersion);
+    const panelStage = path.join(stageRoot, 'panel');
+    await stagePanel({ root: absoluteRoot, destination: panelStage });
+    const panelZip = zipDirectory(panelStage, path.join(targetReleases, 'panel', `kcm-panel-v${manifest.version}.zip`));
 
-  const skillDirectory = path.join(RELEASES, 'skill');
-  fs.mkdirSync(skillDirectory, { recursive: true });
-  const skillSource = path.join(ROOT, `kimi-code-monitor-skill-v${manifest.version}.zip`);
-  const skillZip = path.join(skillDirectory, `kcm-skill-v${manifest.version}.zip`);
-  fs.copyFileSync(skillSource, skillZip);
+    const petStage = path.join(stageRoot, 'pet');
+    await stagePet({ root: absoluteRoot, destination: petStage });
+    const petVersion = readComponentManifest(absoluteRoot, 'pet').version;
+    const petZip = zipDirectory(petStage, path.join(targetReleases, 'pet', `kcm-pet-v${petVersion}.zip`));
 
-  const entries = {
-    skill: { version: component('skill').version, zip: skillZip },
-    panel: { version: manifest.version, zip: panelZip },
-    pet: { version: petVersion, zip: petZip },
-    preview: { version: previewVersion, zip: previewZip },
-  };
-  const registry = { schemaVersion: 1, repo: 'https://github.com/bfjnbvf/kimi-code-monitor', components: {} };
-  for (const [id, entry] of Object.entries(entries)) {
-    registry.components[id] = {
-      version: entry.version,
-      ref,
-      payload: path.relative(ROOT, entry.zip).split(path.sep).join('/'),
-      sha256: crypto.createHash('sha256').update(fs.readFileSync(entry.zip)).digest('hex'),
-      changelog: `components/${id}/CHANGELOG.md`,
+    const previewStage = path.join(stageRoot, 'preview');
+    await stagePreview({ root: absoluteRoot, destination: previewStage, previewArtifact });
+    const previewVersion = readComponentManifest(absoluteRoot, 'preview').version;
+    const previewZip = zipDirectory(previewStage, path.join(targetReleases, 'preview', `kcm-preview-v${previewVersion}.zip`));
+
+    const skillEntries = readZip(fs.readFileSync(skill.componentZip));
+    const previewEntries = readZip(fs.readFileSync(previewZip));
+    const skillKfp = skillEntries.get('kimi-code-monitor/adapters/preview/kfp.js');
+    const previewKfp = previewEntries.get('kfp.js');
+    if (!skillKfp || !previewKfp || !skillKfp.data.equals(previewKfp.data)) {
+      throw new Error('技能包与 preview 组件包中的 kfp.js 不一致');
+    }
+
+    const entries = {
+      skill: { version: readComponentManifest(absoluteRoot, 'skill').version, zip: skill.componentZip },
+      panel: { version: manifest.version, zip: panelZip },
+      pet: { version: petVersion, zip: petZip },
+      preview: { version: previewVersion, zip: previewZip },
     };
+    const registry = {
+      schemaVersion: 1,
+      repo: 'https://github.com/bfjnbvf/kimi-code-monitor',
+      components: {},
+    };
+    for (const [id, entry] of Object.entries(entries)) {
+      const payload = path.relative(absoluteRoot, entry.zip).split(path.sep).join('/');
+      const release = componentReleaseFields(registry.repo, releaseTag, payload);
+      registry.components[id] = {
+        version: entry.version,
+        ref: commitRef,
+        tag: release.tag,
+        asset: release.asset,
+        payload,
+        sha256: sha256File(entry.zip),
+        changelog: `components/${id}/CHANGELOG.md`,
+      };
+      assertImmutableComponentEntry(registry.repo, id, registry.components[id]);
+    }
+
+    const output = path.join(targetReleases, 'registry.json');
+    fs.writeFileSync(output, `${JSON.stringify(registry, null, 2)}\n`);
+    parseRegistry(fs.readFileSync(output, 'utf8'));
+    for (const id of COMPONENT_IDS) assertImmutableComponentEntry(registry.repo, id, registry.components[id]);
+    if (updateChecksums) updateSha256Sums({ root: absoluteRoot });
+    return { registry, registryPath: output, zips: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.zip])) };
+  } finally {
+    fs.rmSync(stageRoot, { recursive: true, force: true });
   }
-  const output = path.join(RELEASES, 'registry.json');
-  fs.writeFileSync(output, `${JSON.stringify(registry, null, 2)}\n`);
-  parseRegistry(fs.readFileSync(output, 'utf8'));
-  execFileSync(process.execPath, [path.join(ROOT, 'scripts/update-sha256sums.mjs'), ...Object.values(entries).map((entry) => entry.zip)], { cwd: ROOT });
+}
+
+function parseCliArgs(argv) {
+  const options = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--tag') options.tag = argv[++i];
+    else if (arg.startsWith('--tag=')) options.tag = arg.slice('--tag='.length);
+    else if (arg === '--root') options.root = argv[++i];
+    else if (arg.startsWith('--root=')) options.root = arg.slice('--root='.length);
+    else throw new Error(`未知参数：${arg}`);
+  }
+  return options;
+}
+
+if (isMainModule(import.meta.url)) {
+  const { registry } = await buildComponents(parseCliArgs(process.argv.slice(2)));
   console.log(`已生成组件注册表：${Object.keys(registry.components).join(', ')}`);
-} finally {
-  fs.rmSync(panelStage, { recursive: true, force: true });
-  fs.rmSync(petStage, { recursive: true, force: true });
-  fs.rmSync(previewStage, { recursive: true, force: true });
 }

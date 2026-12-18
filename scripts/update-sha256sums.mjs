@@ -1,30 +1,36 @@
-// 单项打包后同步更新对应校验和，避免重打资产后 SHA256SUMS 仍指向旧 ZIP。
-import crypto from 'node:crypto';
-import fs from 'node:fs';
+// 生成 / 增量刷新 / 校验 SHA256SUMS。
+// 用法：
+//   node scripts/update-sha256sums.mjs [zip ...]   刷新磁盘上已有的当前版本资产（保留其余条目）
+//   node scripts/update-sha256sums.mjs --all       要求 8 个发行资产齐全并一次性重写完整清单
+//   node scripts/update-sha256sums.mjs --check     校验清单完整覆盖 8 个发行资产且哈希全部一致
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { updateSha256Sums, verifySha256Sums } from './lib/sha256sums.mjs';
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const files = process.argv.slice(2);
-if (!files.length) throw new Error('用法：node scripts/update-sha256sums.mjs <zip> [...]');
+const DEFAULT_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const args = process.argv.slice(2);
+let root = DEFAULT_ROOT;
+let mode = 'update';
+const files = [];
 
-const output = path.join(ROOT, 'SHA256SUMS');
-const entries = new Map();
-if (fs.existsSync(output)) {
-  for (const line of fs.readFileSync(output, 'utf8').split('\n')) {
-    const match = /^([a-f0-9]{64})  (.+)$/.exec(line);
-    if (match) entries.set(match[2], match[1]);
-  }
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i];
+  if (arg === '--all') mode = 'all';
+  else if (arg === '--check' || arg === '--verify') mode = 'check';
+  else if (arg === '--root') {
+    root = args[++i];
+    if (!root) throw new Error('--root 缺少目录参数');
+  } else if (arg.startsWith('--root=')) root = arg.slice('--root='.length);
+  else if (arg.startsWith('-')) throw new Error(`未知参数：${arg}`);
+  else files.push(arg);
 }
 
-for (const file of files) {
-  const absolute = path.resolve(ROOT, file);
-  const relative = path.relative(ROOT, absolute);
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error(`校验目标必须位于项目内：${file}`);
-  }
-  const hash = crypto.createHash('sha256').update(fs.readFileSync(absolute)).digest('hex');
-  entries.set(relative, hash);
+if (mode === 'check') {
+  if (files.length) throw new Error('--check 不接受额外文件参数');
+  const entries = verifySha256Sums({ root });
+  console.log(`SHA256SUMS 校验通过（${entries.size} 个资产）`);
+} else {
+  const entries = updateSha256Sums({ root, files, requireAll: mode === 'all' });
+  if (mode === 'all') verifySha256Sums({ root });
+  console.log(`已更新 SHA256SUMS（${entries.size} 个资产）`);
 }
-
-fs.writeFileSync(output, `${[...entries].map(([file, hash]) => `${hash}  ${file}`).join('\n')}\n`);
