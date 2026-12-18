@@ -8,8 +8,10 @@
  */
 
 import {
+  getOwnKey,
   normalizeUsage,
   normalizeWidgetConfig,
+  setOwnKey,
   totalInputTokens,
   decodeSpeed,
   SECONDARY_MODEL_PLACEHOLDER,
@@ -43,10 +45,11 @@ export const panel = {
   // 键是原始模型名（子代理记录里可能是 __secondary__ 占位符），空串表示
   // 「归不到具体模型」（实时事件不带模型且本地汇总里也没有）。合计恒等于
   // agentTotals[代理 id]（见 seedSessionAgent / noteAgentUsage）。
-  agentModels: { main: {} },
+  // 代理 id 与模型名均来自外部日志，模型字典一律用无原型对象。
+  agentModels: { main: Object.create(null) },
   // 每个代理的「当前模型」：实时事件不带模型名时用量记到它头上，
   // 否则会凭空多出一行归不到模型的用量
-  agentModelHint: {},
+  agentModelHint: Object.create(null),
   // 子代理显示顺序：按本会话首次出现排序；模型名来自 CLI 扫描的按代理汇总
   sessionAgentOrder: ['main'],
   // CLI 配置里的次级模型真名（config.toml [secondary_model]，需授权 .kimi-code 根目录）
@@ -112,7 +115,7 @@ function metricWeight(metric) {
 
 /** 该代理用得最多的模型（编辑模式里给代理行标注用） */
 export function agentModelLabel(agentId) {
-  const models = panel.agentModels[agentId] || {};
+  const models = getOwnKey(panel.agentModels, agentId) || {};
   const top = Object.entries(models).sort((a, b) => metricWeight(b[1]) - metricWeight(a[1]))[0];
   return modelDisplayName(top ? top[0] : '');
 }
@@ -122,11 +125,11 @@ export function agentModelLabel(agentId) {
  *  模型信息缺失（只有实时累计、汇总里没有）时给一行兜底，用量取代理合计，
  *  保证「各行之和 == 代理合计」这个不变式在渲染侧也成立。 */
 export function agentModelRows(agentId) {
-  const rows = Object.entries(panel.agentModels[agentId] || {})
+  const rows = Object.entries(getOwnKey(panel.agentModels, agentId) || {})
     .map(([model, totals]) => ({ model, totals }))
     .sort((a, b) => metricWeight(b.totals) - metricWeight(a.totals));
   if (rows.length) return rows;
-  return [{ model: '', totals: panel.agentTotals[agentId] || emptyAgentMetric() }];
+  return [{ model: '', totals: getOwnKey(panel.agentTotals, agentId) || emptyAgentMetric() }];
 }
 
 /** 「子代理」模块的展示行：**同一个模型（按显示名）的多个子代理合并成一行**
@@ -183,8 +186,12 @@ function addIntoAgentMetric(target, source) {
 }
 
 export function registerSessionAgent(agentId) {
-  if (!panel.agentTotals[agentId]) panel.agentTotals[agentId] = emptyAgentMetric();
-  if (!panel.agentModels[agentId]) panel.agentModels[agentId] = {};
+  if (!getOwnKey(panel.agentTotals, agentId)) {
+    setOwnKey(panel.agentTotals, agentId, emptyAgentMetric());
+  }
+  if (!getOwnKey(panel.agentModels, agentId)) {
+    setOwnKey(panel.agentModels, agentId, Object.create(null));
+  }
   if (!panel.sessionAgentOrder.includes(agentId)) panel.sessionAgentOrder.push(agentId);
   return panel.agentTotals[agentId];
 }
@@ -192,19 +199,19 @@ export function registerSessionAgent(agentId) {
 /** 用本地汇总（wire.jsonl 扫描）里的某个代理覆盖面板上的该代理：
  *  按模型拆分与代理合计一起装，合计 = Σ 各模型。 */
 export function seedSessionAgent(agentId, buckets) {
-  const models = {};
+  const models = Object.create(null);
   const total = emptyAgentMetric();
   for (const [model, bucket] of Object.entries(buckets || {})) {
     const cell = bucketToAgentMetric(bucket);
-    models[model] = cell;
+    setOwnKey(models, model, cell);
     addIntoAgentMetric(total, cell);
   }
-  panel.agentModels[agentId] = models;
-  panel.agentTotals[agentId] = total;
+  setOwnKey(panel.agentModels, agentId, models);
+  setOwnKey(panel.agentTotals, agentId, total);
   registerSessionAgent(agentId);
   // 当前模型 = 用量最大者：实时事件不带模型名时记到它头上
   const top = Object.entries(models).sort((a, b) => metricWeight(b[1]) - metricWeight(a[1]))[0];
-  if (top) panel.agentModelHint[agentId] = top[0];
+  if (top) setOwnKey(panel.agentModelHint, agentId, top[0]);
 }
 
 /** 实时用量落桶并累计该代理合计：优先事件自带的模型名，其次该代理的当前模型，
@@ -212,10 +219,11 @@ export function seedSessionAgent(agentId, buckets) {
 export function noteAgentUsage(agentId, model, usage) {
   registerSessionAgent(agentId);
   const named = typeof model === 'string' && model.trim() ? model.trim() : '';
-  if (named) panel.agentModelHint[agentId] = named;
-  const key = named || panel.agentModelHint[agentId] || '';
+  if (named) setOwnKey(panel.agentModelHint, agentId, named);
+  const key = named || getOwnKey(panel.agentModelHint, agentId) || '';
   const models = panel.agentModels[agentId];
-  const cell = models[key] || (models[key] = emptyAgentMetric());
+  let cell = getOwnKey(models, key);
+  if (!cell) cell = setOwnKey(models, key, emptyAgentMetric());
   addIntoAgentMetric(cell, usage);
   addIntoAgentMetric(panel.agentTotals[agentId], usage);
   return cell;
@@ -284,7 +292,7 @@ export function recordTurnDuration(duration) {
 // 原地清键、不换对象：渲染层持有的是这里的长生命周期对象引用
 function clearAgentModels() {
   Object.keys(panel.agentModels).forEach((key) => delete panel.agentModels[key]);
-  Object.assign(panel.agentModels, { main: {} });
+  setOwnKey(panel.agentModels, 'main', Object.create(null));
   Object.keys(panel.agentModelHint).forEach((key) => delete panel.agentModelHint[key]);
 }
 
@@ -292,7 +300,7 @@ function clearAgentModels() {
  *  回到「只有主代理、全零」的初始态。切会话/重置面板/清历史三处共用。 */
 export function resetSessionAgents() {
   Object.keys(panel.agentTotals).forEach((key) => delete panel.agentTotals[key]);
-  Object.assign(panel.agentTotals, { main: emptyAgentMetric() });
+  setOwnKey(panel.agentTotals, 'main', emptyAgentMetric());
   panel.sessionAgentOrder.length = 0;
   panel.sessionAgentOrder.push('main');
   clearAgentModels();

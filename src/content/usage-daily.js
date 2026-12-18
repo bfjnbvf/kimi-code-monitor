@@ -26,6 +26,7 @@ export function initUsageDaily(nextDeps) {
 export async function loadUsageDaily({ refreshIfStale = false } = {}) {
   if (deps.isDisposed() || !allowSensitiveLocalData()) {
     panel.cliUsageConnected = false;
+    panel.secondaryModelName = '';
     panel.usageDailyCache = {};
     panel.usageHourlyCache = {};
     return;
@@ -38,7 +39,9 @@ export async function loadUsageDaily({ refreshIfStale = false } = {}) {
       KimiCliUsage.HOURLY_STORAGE_KEY,
       KimiCliUsage.SECONDARY_MODEL_STORAGE_KEY
     ]);
-    panel.secondaryModelName = stored[KimiCliUsage.SECONDARY_MODEL_STORAGE_KEY] || '';
+    panel.secondaryModelName = panel.cliUsageConnected
+      ? stored[KimiCliUsage.SECONDARY_MODEL_STORAGE_KEY] || ''
+      : '';
     panel.usageDailyCache = panel.cliUsageConnected
       ? stored[KimiCliUsage.DAILY_STORAGE_KEY] || {}
       : {};
@@ -60,7 +63,9 @@ export async function loadUsageDaily({ refreshIfStale = false } = {}) {
     }
   } catch (error) {
     panel.cliUsageConnected = false;
+    panel.secondaryModelName = '';
     renderChart();
+    renderAgents();
     renderStatSlots();
   }
 }

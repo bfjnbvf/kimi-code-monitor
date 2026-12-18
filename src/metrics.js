@@ -7,6 +7,32 @@ function toNonNegativeInteger(value) {
   return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
 }
 
+/* ---------- 外部名称（模型 / 代理 / 会话 id）作键的安全字典读写 ---------- */
+
+function hasOwnKey(object, key) {
+  return object != null && Object.hasOwn(object, key);
+}
+
+function getOwnKey(object, key) {
+  return hasOwnKey(object, key) ? object[key] : undefined;
+}
+
+// 普通对象上的 '__proto__' 赋值会走 Object.prototype 的 setter 改原型而非建自有键；
+// 用 defineProperty 保证无论目标是 {} 还是 Object.create(null) 都落为自有数据属性。
+function setOwnKey(object, key, value) {
+  if (key === '__proto__') {
+    Object.defineProperty(object, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true
+    });
+  } else {
+    object[key] = value;
+  }
+  return value;
+}
+
 function firstDefined(source, keys) {
   for (const key of keys) {
     if (source?.[key] != null) return source[key];
@@ -92,7 +118,10 @@ function modelKeyOf(model, modelAlias = '') {
  *  （mergeModelUsage 的 mapKey / modelKeyOf）。 */
 function addModelUsage(models, model, usage) {
   const key = typeof model === 'string' && model.trim() ? model.trim() : '';
-  const bucket = models[key] || (models[key] = { ...emptyUsageBucket(), records: 0 });
+  let bucket = getOwnKey(models, key);
+  if (!bucket || typeof bucket !== 'object') {
+    bucket = setOwnKey(models, key, { ...emptyUsageBucket(), records: 0 });
+  }
   addUsageToBucket(bucket, usage);
   bucket.records += 1;
   return key;
@@ -103,7 +132,10 @@ function addModelUsage(models, model, usage) {
 function mergeModelUsage(target, source, mapKey = null) {
   for (const [model, bucket] of Object.entries(source || {})) {
     const key = mapKey ? mapKey(model) : model;
-    const into = target[key] || (target[key] = { ...emptyUsageBucket(), records: 0 });
+    let into = getOwnKey(target, key);
+    if (!into || typeof into !== 'object') {
+      into = setOwnKey(target, key, { ...emptyUsageBucket(), records: 0 });
+    }
     into.input += toNonNegativeInteger(bucket?.input);
     into.output += toNonNegativeInteger(bucket?.output);
     into.cacheRead += toNonNegativeInteger(bucket?.cacheRead);
@@ -156,7 +188,7 @@ function formatPercentage(value, decimals = 1) {
 // 用本地时区而非 UTC：「今日消耗」以用户本地午夜为界，东八区清晨的用量不再算进昨天。
 function usageDayKey(date = new Date()) {
   const d = date instanceof Date ? date : new Date(date);
-  const year = d.getFullYear();
+  const year = String(d.getFullYear()).padStart(4, '0');
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
@@ -175,7 +207,7 @@ function pruneHourlyUsage(hourly, keepDays = 2, now = new Date()) {
   const cutoffKey = `${usageDayKey(cutoff)}T00`;
   const next = {};
   for (const [key, bucket] of Object.entries(hourly || {})) {
-    if (key >= cutoffKey) next[key] = bucket;
+    if (key >= cutoffKey) setOwnKey(next, key, bucket);
   }
   return next;
 }
@@ -187,7 +219,7 @@ function pruneDailyUsage(daily, keepDays = 90, now = new Date()) {
   const cutoffKey = usageDayKey(cutoff);
   const next = {};
   for (const [key, bucket] of Object.entries(daily || {})) {
-    if (key >= cutoffKey) next[key] = bucket;
+    if (key >= cutoffKey) setOwnKey(next, key, bucket);
   }
   return next;
 }
@@ -207,16 +239,52 @@ function sumUsageBetween(daily, startKey, endKey) {
   return total;
 }
 
-// 枚举范围内的每个本地日 key（含端点），无记录的日期也会列出，供图表补零
+// 单次按天枚举的最大跨度（含端点）：覆盖完整闰年，超出即拒绝，
+// 避免 '0001-01-01'..'9999-12-31' 这类极端范围逐日推进卡死页面
+const MAX_DAY_RANGE = 366;
+const DAY_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MS_PER_DAY = 86_400_000;
+
+// 构造公历日对应的 UTC 零点：setUTCFullYear 避免 Date.UTC 把 1–99 年映射到 1901–1999；
+// 全程用 UTC 分量运算，不受本地时区 DST 或整日日界线跳变（如 Pacific/Apia 2011-12-30）影响。
+function makeCivilDate(year, month, day) {
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return null;
+  }
+  return date;
+}
+
+function formatCivilDate(date) {
+  const year = String(date.getUTCFullYear()).padStart(4, '0');
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+// 严格解析公历日 'YYYY-MM-DD'：拒绝非补零格式与 2 月 30 日等不存在的日期
+function parseDayKey(key) {
+  if (typeof key !== 'string') return null;
+  const match = DAY_KEY_RE.exec(key);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return makeCivilDate(year, month, day);
+}
+
+// 枚举范围内的每个公历日 key（含端点），无记录的日期也会列出，供图表补零。
+// 非法格式、不存在的日期、start > end 或跨度超过 MAX_DAY_RANGE 时返回空数组。
 function listDayKeysBetween(startKey, endKey) {
-  const parse = (key) => {
-    const [y, m, d] = String(key).split('-').map(Number);
-    return new Date(y, (m || 1) - 1, d || 1);
-  };
+  const start = parseDayKey(startKey);
+  const end = parseDayKey(endKey);
+  if (!start || !end || end.getTime() - start.getTime() >= MAX_DAY_RANGE * MS_PER_DAY) return [];
   const keys = [];
-  const end = parse(endKey);
-  for (let d = parse(startKey); d <= end; d.setDate(d.getDate() + 1)) {
-    keys.push(usageDayKey(d));
+  for (let ms = start.getTime(); ms <= end.getTime(); ms += MS_PER_DAY) {
+    keys.push(formatCivilDate(new Date(ms)));
   }
   return keys;
 }
@@ -225,20 +293,25 @@ function listDayKeysBetween(startKey, endKey) {
 // 只依赖按天桶的 input/output，旧格式桶缺失字段按 0 处理。
 function buildHeatmapData(daily, endKey, dayCount = 90) {
   const source = daily && typeof daily === 'object' ? daily : {};
-  const count = Math.max(1, Math.floor(Number(dayCount)) || 90);
-  const [y, m, d] = String(endKey).split('-').map(Number);
-  const end = new Date(y, (m || 1) - 1, d || 1);
+  const requested = Number(dayCount);
+  const count = Number.isFinite(requested) && requested > 0
+    ? Math.min(MAX_DAY_RANGE, Math.floor(requested))
+    : (requested === 0 ? 0 : 90);
+  const end = parseDayKey(endKey);
+  if (!end || count === 0) {
+    return { weeks: [], maxTotal: 0, thresholds: [0, 0, 0, 0] };
+  }
+  const endMs = end.getTime();
   const cells = [];
   let maxTotal = 0;
   for (let i = count - 1; i >= 0; i -= 1) {
-    const date = new Date(end);
-    date.setDate(date.getDate() - i);
-    const key = usageDayKey(date);
-    const bucket = source[key];
+    const date = new Date(endMs - i * MS_PER_DAY);
+    const key = formatCivilDate(date);
+    const bucket = getOwnKey(source, key);
     const total = toNonNegativeInteger(bucket?.input) + toNonNegativeInteger(bucket?.output);
     if (total > maxTotal) maxTotal = total;
-    // getDay()：0=周日 … 6=周六；换算成周一起头的列内序号（周一=0）
-    cells.push({ key, total, weekIndex: (date.getDay() + 6) % 7 });
+    // getUTCDay()：0=周日 … 6=周六；换算成周一起头的列内序号（周一=0）
+    cells.push({ key, total, weekIndex: (date.getUTCDay() + 6) % 7 });
   }
   const thresholds = maxTotal > 0
     ? [0.2, 0.4, 0.6, 0.8].map((fraction) => maxTotal * fraction)
@@ -488,7 +561,10 @@ export {
   emptyUsageBucket,
   formatTokenCount,
   formatPercentage,
+  getOwnKey,
+  hasOwnKey,
   listDayKeysBetween,
+  MAX_DAY_RANGE,
   mergeModelUsage,
   modelKeyOf,
   modelRows,
@@ -498,6 +574,7 @@ export {
   pruneHourlyUsage,
   quotaPercentage,
   SECONDARY_MODEL_PLACEHOLDER,
+  setOwnKey,
   statusAppearance,
   sumModelBuckets,
   sumUsageBetween,

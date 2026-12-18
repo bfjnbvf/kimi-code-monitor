@@ -8,7 +8,7 @@
  *   WS 连接对象由 content.js 装配后通过 initSession 注入（不反向 import）。
  */
 
-import { normalizeUsage, toNonNegativeInteger, totalInputTokens } from '../metrics.js';
+import { getOwnKey, normalizeUsage, setOwnKey, toNonNegativeInteger, totalInputTokens } from '../metrics.js';
 import * as KimiCliUsage from '../cli-usage.js';
 import { panel, clearSessionHistory, resetMetrics, resetSessionAgents, seedSessionAgent } from './panel-state.js';
 import { toNumber, PET_ANSWER_STATUSES, rcApiPrefix, isRemoteControl, localApiAuthHeaders } from './utils.js';
@@ -85,17 +85,17 @@ function applySessionSeed(seed) {
   const names = Object.keys(agents).sort((a, b) => {
     if (a === 'main') return -1;
     if (b === 'main') return 1;
-    return (agents[a].firstAt || 0) - (agents[b].firstAt || 0);
+    return (getOwnKey(agents, a)?.firstAt || 0) - (getOwnKey(agents, b)?.firstAt || 0);
   });
   for (const name of names.length ? names : ['main']) {
-    seedSessionAgent(name, agents[name]?.models);
+    seedSessionAgent(name, getOwnKey(agents, name)?.models);
   }
 }
 
 async function readSessionSeed(targetSessionId) {
   if (deps.isDisposed() || !allowSensitiveLocalData()) return null;
   const stored = await chrome.storage.local.get(KimiCliUsage.SESSIONS_STORAGE_KEY);
-  return stored[KimiCliUsage.SESSIONS_STORAGE_KEY]?.[targetSessionId] || null;
+  return getOwnKey(stored[KimiCliUsage.SESSIONS_STORAGE_KEY], targetSessionId) || null;
 }
 
 // 只补按代理拆分（不清空服务端已给的总量）：快照没有 agents 维度
@@ -250,6 +250,12 @@ function cachePanelState(sid) {
   }
 }
 
+function copyOwnKeys(target, source) {
+  for (const key of Object.keys(source || {})) {
+    setOwnKey(target, key, source[key]);
+  }
+}
+
 function restorePanelState(sid) {
   const cached = panelSessionCache.get(sid);
   if (!cached) return false;
@@ -267,11 +273,11 @@ function restorePanelState(sid) {
   turnDurations.length = 0;
   turnDurations.push(...cached.turnDurations);
   Object.keys(panel.agentTotals).forEach((key) => delete panel.agentTotals[key]);
-  Object.assign(panel.agentTotals, cached.agentTotals);
+  copyOwnKeys(panel.agentTotals, cached.agentTotals);
   Object.keys(panel.agentModels).forEach((key) => delete panel.agentModels[key]);
-  Object.assign(panel.agentModels, cached.agentModels || {});
+  copyOwnKeys(panel.agentModels, cached.agentModels);
   Object.keys(panel.agentModelHint).forEach((key) => delete panel.agentModelHint[key]);
-  Object.assign(panel.agentModelHint, cached.agentModelHint || {});
+  copyOwnKeys(panel.agentModelHint, cached.agentModelHint);
   sessionAgentOrder.length = 0;
   sessionAgentOrder.push(...cached.sessionAgentOrder);
   // 计时起点在 setAgentStatus 之后由调用方恢复（状态切换会重置它）

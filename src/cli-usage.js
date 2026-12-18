@@ -90,7 +90,7 @@ function addUsageRecord(daily, record, isSubagent = false, meta = null) {
   if (!Number.isFinite(time)) return false;
   const usage = KimiMetrics.normalizeUsage(record.usage);
   const key = KimiMetrics.usageDayKey(new Date(time));
-  const bucket = { ...emptyBucket(), ...(daily[key] || {}) };
+  const bucket = { ...emptyBucket(), ...(KimiMetrics.getOwnKey(daily, key) || {}) };
   KimiMetrics.addUsageToBucket(bucket, usage);
   if (isSubagent) {
     // 子代理同额累加进 sub 子桶，供主/子代理堆叠展示
@@ -98,7 +98,7 @@ function addUsageRecord(daily, record, isSubagent = false, meta = null) {
     KimiMetrics.addUsageToBucket(sub, usage);
     bucket.sub = sub;
   }
-  daily[key] = bucket;
+  KimiMetrics.setOwnKey(daily, key, bucket);
   if (meta) {
     // 按模型分桶与记录时间范围，供按「代理 × 模型」展示（不记录任何文本内容）
     KimiMetrics.addModelUsage(meta.models, record.model, usage);
@@ -114,20 +114,20 @@ function addHourlyRecord(hourly, record, isSubagent = false) {
   if (!Number.isFinite(time) || !record.usage) return;
   const usage = KimiMetrics.normalizeUsage(record.usage);
   const key = KimiMetrics.usageHourKey(new Date(time));
-  const bucket = { ...emptyBucket(), ...(hourly[key] || {}) };
+  const bucket = { ...emptyBucket(), ...(KimiMetrics.getOwnKey(hourly, key) || {}) };
   KimiMetrics.addUsageToBucket(bucket, usage);
   if (isSubagent) {
     const sub = { ...emptyBucket(), ...(bucket.sub || {}) };
     KimiMetrics.addUsageToBucket(sub, usage);
     bucket.sub = sub;
   }
-  hourly[key] = bucket;
+  KimiMetrics.setOwnKey(hourly, key, bucket);
 }
 
 /** 逐文件扫描的累积器：daily/hourly 之外还要 meta（按模型分桶 + 起止时间 +
  *  config.update 里的真名）——按代理 × 模型的展示全靠它，扫描侧与扩展侧同形。 */
 function emptyScanMeta() {
-  return { models: {}, firstAt: null, lastAt: null, modelAlias: null };
+  return { models: Object.create(null), firstAt: null, lastAt: null, modelAlias: null };
 }
 
 function mergeScanMeta(target, source) {
@@ -277,14 +277,14 @@ function combineFileDaily(files) {
   let combined = {};
   for (const entry of Object.values(files || {})) {
     for (const [key, source] of Object.entries(entry?.daily || {})) {
-      const bucket = { ...emptyBucket(), ...(combined[key] || {}) };
+      const bucket = { ...emptyBucket(), ...(KimiMetrics.getOwnKey(combined, key) || {}) };
       addBucket(bucket, source);
       if (source?.sub) {
         const sub = { ...emptyBucket(), ...(bucket.sub || {}) };
         addBucket(sub, source.sub);
         bucket.sub = sub;
       }
-      combined[key] = bucket;
+      KimiMetrics.setOwnKey(combined, key, bucket);
     }
   }
   combined = KimiMetrics.pruneDailyUsage(combined);
@@ -296,14 +296,14 @@ function combineFileHourly(files) {
   let combined = {};
   for (const entry of Object.values(files || {})) {
     for (const [key, source] of Object.entries(entry?.hourly || {})) {
-      const bucket = { ...emptyBucket(), ...(combined[key] || {}) };
+      const bucket = { ...emptyBucket(), ...(KimiMetrics.getOwnKey(combined, key) || {}) };
       addBucket(bucket, source);
       if (source?.sub) {
         const sub = { ...emptyBucket(), ...(bucket.sub || {}) };
         addBucket(sub, source.sub);
         bucket.sub = sub;
       }
-      combined[key] = bucket;
+      KimiMetrics.setOwnKey(combined, key, bucket);
     }
   }
   combined = KimiMetrics.pruneHourlyUsage(combined);
@@ -316,21 +316,27 @@ function combineFileHourly(files) {
 // 的多个子代理各占一行（键是代理目录名，如 main / agent-1）——一律不合并，合并了
 // 就答不出「这段用量是哪个子代理、用的哪个模型」。用量按模型桶相加，与日桶同口径。
 function summarizeSessions(files) {
-  const sessions = {};
-  const lastDay = {};
+  const sessions = Object.create(null);
+  const lastDay = Object.create(null);
   for (const [path, entry] of Object.entries(files || {})) {
     const parsed = parseWirePath(path);
     if (!parsed) continue;
     const { sessionId: sid, agentName } = parsed;
-    const total = sessions[sid] || (sessions[sid] = { ...emptyBucket(), agents: {} });
+    let total = KimiMetrics.getOwnKey(sessions, sid);
+    if (!total) {
+      total = KimiMetrics.setOwnKey(sessions, sid, { ...emptyBucket(), agents: Object.create(null) });
+    }
     for (const [day, source] of Object.entries(entry?.daily || {})) {
       addBucket(total, source);
-      if (!lastDay[sid] || day > lastDay[sid]) lastDay[sid] = day;
+      if (!KimiMetrics.getOwnKey(lastDay, sid) || day > lastDay[sid]) lastDay[sid] = day;
     }
     const meta = entry?.meta || null;
-    const agent = total.agents[agentName] || (total.agents[agentName] = {
-      models: {}, firstAt: null, lastAt: null, modelAlias: null
-    });
+    let agent = KimiMetrics.getOwnKey(total.agents, agentName);
+    if (!agent) {
+      agent = KimiMetrics.setOwnKey(total.agents, agentName, {
+        models: Object.create(null), firstAt: null, lastAt: null, modelAlias: null
+      });
+    }
     // 子代理记录的模型名是 `__secondary__` 占位符，用该代理自己的 config.update
     // 真名归一（真名在文件末尾出现也没关系：meta 读完后才在这里落键）
     const alias = typeof meta?.modelAlias === 'string' ? meta.modelAlias : '';
@@ -388,7 +394,7 @@ async function scanSessionsDirectory(sessionsHandle, previousIndex, onProgress) 
       : {};
   const wireFiles = await listWireFiles(rootHandle);
   const preparedFiles = [];
-  const files = {};
+  const files = Object.create(null);
   // 单个文件失败（网络盘断连、文件锁、权限抖动）记录并跳过，不中断整次扫描
   const failures = [];
   let totalBytes = 0;
@@ -399,12 +405,13 @@ async function scanSessionsDirectory(sessionsHandle, previousIndex, onProgress) 
     } catch (error) {
       failures.push(`${entry.path}：${error?.message || error}`);
       // 读取失败时保留旧索引并打标，避免下次 unchanged 短路永远跳过该文件
-      if (previousFiles[entry.path]) {
-        files[entry.path] = { ...previousFiles[entry.path], failed: true };
+      const previousEntry = KimiMetrics.getOwnKey(previousFiles, entry.path);
+      if (previousEntry) {
+        KimiMetrics.setOwnKey(files, entry.path, { ...previousEntry, failed: true });
       }
       continue;
     }
-    const previous = previousFiles[entry.path];
+    const previous = KimiMetrics.getOwnKey(previousFiles, entry.path);
     const unchanged = Boolean(
       previous &&
       !previous.failed &&
@@ -429,18 +436,18 @@ async function scanSessionsDirectory(sessionsHandle, previousIndex, onProgress) 
 
   for (const entry of preparedFiles) {
     if (entry.unchanged) {
-      files[entry.path] = entry.previous;
+      KimiMetrics.setOwnKey(files, entry.path, entry.previous);
       continue;
     }
     try {
-      files[entry.path] = await scanFile(entry.file, entry.previous, (bytes) => {
+      KimiMetrics.setOwnKey(files, entry.path, await scanFile(entry.file, entry.previous, (bytes) => {
         processedBytes += bytes;
         reportProgress();
-      }, entry.isSubagent === true);
+      }, entry.isSubagent === true));
       changedFiles += 1;
     } catch (error) {
       // 读取中途失败：保留旧索引并打标，下次扫描不再被 unchanged 短路
-      if (entry.previous) files[entry.path] = { ...entry.previous, failed: true };
+      if (entry.previous) KimiMetrics.setOwnKey(files, entry.path, { ...entry.previous, failed: true });
       failures.push(`${entry.path}：${error?.message || error}`);
     }
   }
