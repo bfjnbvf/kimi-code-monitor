@@ -38,6 +38,22 @@ const EVIDENCE_TYPES = new Set([
   'tool.call.started', 'tool.result'
 ]);
 
+// 路由里的会话 ID 只允许安全字符集（字母数字、_、- 及内部点号），拒绝斜杠、
+// 问号、反斜杠、百分号与 . / .. 点段，防止拼入 REST 路径时路径穿越或查询串注入
+const ROUTE_SESSION_ID_RE = /^(?!\.+$)[A-Za-z0-9._-]+$/;
+
+export function parseRouteSessionId(pathname) {
+  const raw = String(pathname || '').match(/\/sessions\/([^/?#]+)/)?.[1] || '';
+  if (!raw) return '';
+  let sid;
+  try {
+    sid = decodeURIComponent(raw);
+  } catch {
+    return '';
+  }
+  return ROUTE_SESSION_ID_RE.test(sid) ? sid : '';
+}
+
 export function startDirectMode() {
   const { kapOrigin, fetchJson } = createKapContext();
   const push = (msg) => {
@@ -196,7 +212,7 @@ export function startDirectMode() {
   let protocolWatchdog = null;
 
   function currentSidFromLocation() {
-    return location.pathname.match(/\/sessions\/([^/?#]+)/)?.[1] || '';
+    return parseRouteSessionId(location.pathname);
   }
 
   let focusGeneration = 0;
@@ -208,7 +224,7 @@ export function startDirectMode() {
     push({ v: 1, type: 'session', sid });
     let snapshot;
     try {
-      const body = await fetchJson(`/api/v1/sessions/${sid}`);
+      const body = await fetchJson(`/api/v1/sessions/${encodeURIComponent(sid)}`);
       const data = body?.data;
       if (data && typeof data === 'object') {
         snapshot = {

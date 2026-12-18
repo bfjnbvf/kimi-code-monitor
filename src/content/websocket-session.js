@@ -149,7 +149,15 @@ export function createWebSocketSession(deps) {
     }, PROTOCOL_PROBE_MS);
   }
 
+  // 主动连接（会话激活 / 页面恢复可见 / 空闲轮询）：清除退避与探测定时器，立即恢复正常重连节奏
   function connectWebSocket() {
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    reconnectAttempts = 0;
+    openWebSocket(false);
+  }
+
+  function openWebSocket(isProbe) {
     if (isDisposed()) return;
     const token = getToken();
     const sessionId = getSessionId();
@@ -163,8 +171,8 @@ export function createWebSocketSession(deps) {
       }
       return;
     }
-    // 连续重试达到上限后改为低频探测，避免无限重连
-    if (reconnectAttempts >= WS_MAX_RECONNECT_ATTEMPTS) {
+    // 连续重试达到上限后改为低频探测，避免无限重连；探测定时器到点必须真正发起连接
+    if (!isProbe && reconnectAttempts >= WS_MAX_RECONNECT_ATTEMPTS) {
       setConnectionHint(t('WebSocket 连续重连失败，已暂停自动重连'));
       scheduleReconnect(true);
       return;
@@ -242,9 +250,18 @@ export function createWebSocketSession(deps) {
     const delay = isProbe ? exponentialDelay : Math.round(exponentialDelay * (0.8 + Math.random() * 0.4));
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      connectWebSocket();
+      openWebSocket(isProbe);
     }, delay);
   }
+
+  // 后台标签页定时器被浏览器节流，达到上限后用户切回页面时立即重置并探测，
+  // 不必再等一个 60s 探测周期
+  function handleVisibilityChange() {
+    if (isDisposed() || document.hidden || ws) return;
+    if (reconnectAttempts >= WS_MAX_RECONNECT_ATTEMPTS) connectWebSocket();
+  }
+
+  document.addEventListener('visibilitychange', handleVisibilityChange);
 
   function clearAckWatchdog() {
     if (ackWatchdog) clearTimeout(ackWatchdog);
@@ -668,6 +685,7 @@ export function createWebSocketSession(deps) {
     setAgentWorkStatus,
     /** 释放所有定时器与连接 */
     dispose() {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       clearToolStatus();
       disconnectWebSocket();
     }
