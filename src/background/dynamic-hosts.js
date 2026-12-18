@@ -20,10 +20,43 @@ const CSP_RULE_ID_BASE = 1000;
 const CONTENT_SCRIPT_FILES = ['rive/rive.js', 'dist/content.js'];
 const CONTENT_CSS_FILES = ['content.css'];
 
+const CONCRETE_ORIGIN_PATTERN_RE = /^(https?):\/\/(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::(\d+))?\/\*$/;
+
+// 只接受具体 origin（http://host[:port]/*）：拒绝 http://*/*、*.example.com、:* 等通配，
+// 避免动态内容脚本与 DNR 摘 CSP 规则扩散到未授权站点。返回规范化后的 pattern，非法返回 null。
+function parseConcreteOriginPattern(pattern) {
+  if (typeof pattern !== 'string') return null;
+  const match = CONCRETE_ORIGIN_PATTERN_RE.exec(pattern);
+  if (!match) return null;
+  const [, protocol, host, portText] = match;
+  let port = '';
+  if (portText !== undefined) {
+    if (!/^(0|[1-9]\d{0,4})$/.test(portText)) return null;
+    const portNumber = Number(portText);
+    if (portNumber < 1 || portNumber > 65535) return null;
+    port = `:${portNumber}`;
+  }
+  let url;
+  try {
+    url = new URL(`${protocol}://${host}${port}/`);
+  } catch {
+    return null;
+  }
+  if (url.username || url.password) return null;
+  const normalizedHost = `${host.toLowerCase()}${port}`;
+  if (url.host.toLowerCase() !== normalizedHost) return null;
+  return `${protocol}://${url.host.toLowerCase()}/*`;
+}
+
+function isConcreteOriginPattern(pattern) {
+  return parseConcreteOriginPattern(pattern) !== null;
+}
+
 async function loadRegistry() {
   const stored = await chrome.storage.local.get(REGISTRY_STORAGE_KEY);
   const list = stored[REGISTRY_STORAGE_KEY];
-  return Array.isArray(list) ? list.filter((p) => typeof p === 'string') : [];
+  // 存储里即便混入通配或畸形 pattern 也不再生效，防止污染动态注册与 CSP 规则
+  return Array.isArray(list) ? list.filter(isConcreteOriginPattern) : [];
 }
 
 async function saveRegistry(list) {
@@ -124,31 +157,50 @@ export async function listExtraWebHosts() {
 }
 
 function assertOriginPattern(pattern) {
-  if (typeof pattern !== 'string' || !/^https?:\/\/[^/]+\/\*$/.test(pattern)) {
-    throw new Error('无效的站点地址');
+  const concrete = parseConcreteOriginPattern(pattern);
+  if (!concrete) throw new Error('无效的站点地址');
+  return concrete;
+}
+
+// 授权目标必须是当前标签页的具体 origin（或静态白名单 origin）；
+// 无 tabs 权限且读不到 tab.url 时，由下方的 permissions.contains 兜底复核用户授权。
+async function assertCurrentTabOrigin(pattern) {
+  if (STATIC_URL_PATTERNS.includes(pattern)) return;
+  if (typeof chrome.tabs?.query !== 'function') return;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  if (!tab?.url) return;
+  let url;
+  try {
+    url = new URL(tab.url);
+  } catch {
+    throw new Error('当前标签页地址无效');
+  }
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || originPatternOf(url) !== pattern) {
+    throw new Error('只能为当前标签页启用站点访问');
   }
 }
 
 export async function grantExtraWebHost(originPattern) {
-  assertOriginPattern(originPattern);
+  const pattern = assertOriginPattern(originPattern);
+  await assertCurrentTabOrigin(pattern);
   // 后台复核权限：登记/CSP 规则只应发生在浏览器 optional host 权限真正授予
   // 之后（popup 已在用户手势里 request，这里防的是绕过 popup 直接发消息）。
-  const granted = await chrome.permissions.contains({ origins: [originPattern] });
+  const granted = await chrome.permissions.contains({ origins: [pattern] });
   if (!granted) throw new Error('未授予站点访问权限');
   const registry = await loadRegistry();
-  if (!registry.includes(originPattern)) {
-    registry.push(originPattern);
+  if (!registry.includes(pattern)) {
+    registry.push(pattern);
     await saveRegistry(registry);
   }
   await syncContentScripts(registry);
   await syncCspRules(registry);
-  await reloadOpenTabs([originPattern]);
+  await reloadOpenTabs([pattern]);
   return { ok: true };
 }
 
 export async function revokeExtraWebHost(originPattern) {
-  assertOriginPattern(originPattern);
-  const registry = (await loadRegistry()).filter((p) => p !== originPattern);
+  const pattern = assertOriginPattern(originPattern);
+  const registry = (await loadRegistry()).filter((p) => p !== pattern);
   await saveRegistry(registry);
   await syncContentScripts(registry);
   await syncCspRules(registry);

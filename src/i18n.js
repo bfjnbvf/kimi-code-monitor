@@ -425,6 +425,33 @@ export async function initPopupLocale() {
 // 所以 popup.html 保持中文源不动（已有断言的测试不受影响）
 const I18N_ATTRS = ['title', 'placeholder', 'aria-label', 'value'];
 
+// 从子节点还原带 <br> 的中文键（只拼接文本与 <br>，不序列化任意 HTML）
+function readBreakKey(el) {
+  let key = '';
+  for (const child of el.childNodes) {
+    if (child.nodeType === 3) key += child.nodeValue;
+    else if (child.nodeType === 1 && child.localName === 'br') key += '<br>';
+    else {
+      const copy = el.cloneNode(true);
+      copy.querySelectorAll('script, style').forEach((node) => node.remove());
+      return (copy.textContent || '').trim();
+    }
+  }
+  return key.trim();
+}
+
+// 译文按 <br> 拆成文本节点与换行元素，保留原有换行展示，不经 innerHTML 解析
+function renderBreakText(el, text) {
+  const doc = el.ownerDocument || document;
+  const segments = String(text).split(/<br\s*\/?>/i);
+  const nodes = [];
+  for (let i = 0; i < segments.length; i += 1) {
+    if (i > 0) nodes.push(doc.createElement('br'));
+    if (segments[i]) nodes.push(doc.createTextNode(segments[i]));
+  }
+  el.replaceChildren(...nodes);
+}
+
 export function applyPopupI18n(root) {
   if (currentLocale !== 'en') return;
   const doc = root || document;
@@ -433,9 +460,12 @@ export function applyPopupI18n(root) {
       const value = el.getAttribute?.(attr);
       if (value && /[\u4e00-\u9fff]/.test(value)) el.setAttribute(attr, t(value));
     }
-    // info-tip 等带 <br> 的长文：innerHTML 整体作为键
-    if (el.classList?.contains('info-tip') && el.innerHTML) {
-      el.innerHTML = t(el.innerHTML);
+    // info-tip / data-i18n 长文：优先取 data-i18n 键，缺省从子节点还原中文键，
+    // 译文用文本节点 + <br> 渲染，避免 innerHTML 带来的注入面
+    const hasI18nKey = el.hasAttribute?.('data-i18n');
+    if (hasI18nKey || el.classList?.contains('info-tip')) {
+      const key = (hasI18nKey ? (el.getAttribute('data-i18n') || '').trim() : '') || readBreakKey(el);
+      if (key) renderBreakText(el, t(key));
     }
   }
   // 纯文本节点（含「推荐画廊：」这类与链接混排的）：逐个文本节点翻译，保留首尾空白

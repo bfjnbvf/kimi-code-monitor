@@ -59,6 +59,12 @@ function storageDelete(key) {
   memoryStore.delete(key);
 }
 
+const PANEL_STORAGE_PREFIXES = ['kimi-statusbar.', 'kimiCli'];
+
+function isPanelStorageKey(key) {
+  return typeof key === 'string' && PANEL_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
 // chrome.storage.local.get：字符串 / 字符串数组 / null（全部）三种入参，
 // 返回只含存在键的对象（与 chrome.storage 语义一致）
 function storageLocalGet(keys) {
@@ -72,11 +78,13 @@ function storageLocalGet(keys) {
           : [keys];
     const result = {};
     if (keys == null) {
-      // 全量读取：localStorage 里以 kimi-statusbar./kimiCli 开头的面板相关键
+      // 全量读取只暴露 kimi-statusbar./kimiCli 前缀的面板键：注入模式下
+      // localStorage 属于桌面客户端，不能经 get(null) 泄露其中的凭据与会话数据
       if (localStorageWorks) {
         try {
           for (let i = 0; i < localStorage.length; i += 1) {
             const key = localStorage.key(i);
+            if (!isPanelStorageKey(key)) continue;
             const value = storageRead(key);
             if (value !== undefined) result[key] = value;
           }
@@ -84,7 +92,9 @@ function storageLocalGet(keys) {
           // 忽略，退回内存存储
         }
       }
-      for (const [key, value] of memoryStore) result[key] = value;
+      for (const [key, value] of memoryStore) {
+        if (isPanelStorageKey(key)) result[key] = value;
+      }
       resolve(result);
       return;
     }
