@@ -13,7 +13,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { kapAuthHeaders } from '../../src/kap-auth.mjs';
+import { kapToken } from '../../src/kap-auth.mjs';
 import { appRootCandidates, distDirOf } from '../../src/client-app.mjs';
 
 const BACKUP_SUFFIX = '.bak-kcm';
@@ -64,17 +64,123 @@ export function payloadHash(root) {
   return crypto.createHash('sha256').update(lines.map((l) => `${l}\n`).join('')).digest('hex').slice(0, 8);
 }
 
-function httpStatus(port, urlPath, timeoutMs = 2000) {
+export const INSTANCE_HEARTBEAT_MAX_AGE_MS = 90_000;
+const MAX_CLOCK_SKEW_MS = 30_000;
+const MAX_PROBE_BODY_BYTES = 64 * 1024;
+
+export function isFreshHeartbeat(heartbeatAt, now = Date.now()) {
+  const ts = Number(heartbeatAt);
+  return Number.isFinite(ts) && ts > 0 && now - ts <= INSTANCE_HEARTBEAT_MAX_AGE_MS && ts - now <= MAX_CLOCK_SKEW_MS;
+}
+
+function httpRequest(port, urlPath, { headers = {}, timeoutMs = 2000 } = {}) {
   return new Promise((resolve) => {
-    // /api/v1/* 要 kap 令牌（客户端 2.x 起）；/kcm/* 静态文件不走鉴权。
-    // 读不到令牌时裸调，老客户端无鉴权（向后兼容）
-    const req = http.get({ host: '127.0.0.1', port, path: urlPath, timeout: timeoutMs, headers: kapAuthHeaders() }, (res) => {
-      res.resume();
-      resolve(res.statusCode || 0);
+    const req = http.get({ host: '127.0.0.1', port, path: urlPath, timeout: timeoutMs, headers }, (res) => {
+      const status = res.statusCode || 0;
+      const chunks = [];
+      let total = 0;
+      res.on('data', (chunk) => {
+        if (total >= MAX_PROBE_BODY_BYTES) return;
+        total += chunk.length;
+        chunks.push(chunk.subarray(0, Math.max(0, MAX_PROBE_BODY_BYTES - (total - chunk.length))));
+      });
+      res.on('end', () => resolve({ status, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', () => resolve({ status, body: '' }));
     });
-    req.on('timeout', () => { req.destroy(); resolve(0); });
-    req.on('error', () => resolve(0));
+    req.on('timeout', () => { req.destroy(); resolve({ status: 0, body: '' }); });
+    req.on('error', () => resolve({ status: 0, body: '' }));
   });
+}
+
+function parseJson(text) {
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+function matchesServerId(body, expectedServerId) {
+  if (typeof expectedServerId !== 'string' || !expectedServerId) return false;
+  return body?.data?.server_id === expectedServerId;
+}
+
+function isKimiProcessCommand(command) {
+  return /kimi/i.test(String(command || '').replace(/\\x20/g, ' '));
+}
+
+function posixProcessCommand(pid) {
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).trim();
+  } catch {
+    return '';
+  }
+}
+
+/** 校验端口当前监听进程：必须提供注册实例的有效 pid 并精确匹配，且进程命令行属于 Kimi。 */
+export function inspectKapListener(port, expectedPid) {
+  if (!Number.isInteger(expectedPid) || expectedPid <= 0) return { ok: false };
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      const pids = new Set();
+      for (const line of out.split('\n')) {
+        const m = /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/i.exec(line.trim());
+        if (m && Number(m[1]) === port) pids.add(Number(m[2]));
+      }
+      if (!pids.has(expectedPid)) return { ok: false };
+      const task = execFileSync('tasklist', ['/FI', `PID eq ${expectedPid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      return { ok: isKimiProcessCommand(task), pid: expectedPid };
+    }
+    const out = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'pcn'], { encoding: 'utf8', timeout: 3000 });
+    const listeners = [];
+    let current = null;
+    for (const line of out.split('\n')) {
+      const tag = line[0];
+      const value = line.slice(1);
+      if (tag === 'p') {
+        current = { pid: Number(value), command: '', addresses: [] };
+        listeners.push(current);
+      } else if (current && tag === 'c') current.command = value;
+      else if (current && tag === 'n') current.addresses.push(value);
+    }
+    for (const listener of listeners) {
+      if (listener.pid !== expectedPid) continue;
+      if (!listener.addresses.some((addr) => addr.endsWith(`:${port}`))) continue;
+      if (isKimiProcessCommand(listener.command) || isKimiProcessCommand(posixProcessCommand(listener.pid))) {
+        return { ok: true, pid: listener.pid };
+      }
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isKimiSpaShell(text) {
+  const html = String(text || '');
+  return /<title>\s*Kimi Code\s*<\/title>/i.test(html) && /src=["']\/boot\.js(?:[?#][^"']*)?["']/i.test(html);
+}
+
+/** 端口属主、未授权 /api/v1/meta 与 / SPA 外壳全部确认是 kap-server 后，才读取并发送 server.token 复核。 */
+export async function probeKap(port, expectedServerId, home, requestFn = httpRequest, options = {}) {
+  if (!Number.isInteger(options.expectedPid) || options.expectedPid <= 0) return null;
+  if (typeof expectedServerId !== 'string' || !expectedServerId) return null;
+  const inspectListener = options.inspectListener || inspectKapListener;
+  const ownership = await inspectListener(port, options.expectedPid);
+  if (!ownership?.ok) return null;
+  const probe = await requestFn(port, '/api/v1/meta');
+  if (probe.status === 200) {
+    const body = parseJson(probe.body);
+    return matchesServerId(body, expectedServerId) ? { headers: {}, serverId: body.data.server_id } : null;
+  }
+  if (probe.status !== 401) return null;
+  if (parseJson(probe.body)?.code !== 40101) return null;
+  const shell = await requestFn(port, '/');
+  if (shell.status !== 200 || !isKimiSpaShell(shell.body)) return null;
+  const token = kapToken(home);
+  if (!token) return null;
+  const headers = { Authorization: `Bearer ${token}` };
+  const verified = await requestFn(port, '/api/v1/meta', { headers });
+  if (verified.status !== 200) return null;
+  const body = parseJson(verified.body);
+  return matchesServerId(body, expectedServerId) ? { headers, serverId: body.data.server_id } : null;
 }
 
 /* ---------- 主流程 ---------- */
@@ -162,19 +268,28 @@ async function main() {
 
   // 5. kap 本地服务（发现 + 探测）
   let kapPort = '';
-  const instancesDir = path.join(process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code'), 'server', 'instances');
+  const home = process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code');
+  const instancesDir = path.join(home, 'server', 'instances');
   let entries = [];
   try { entries = fs.readdirSync(instancesDir); } catch (error) { /* 目录不存在 */ }
   for (const name of entries) {
     if (!name.endsWith('.json')) continue;
-    let port;
-    try { port = JSON.parse(fs.readFileSync(path.join(instancesDir, name), 'utf8')).port; } catch (error) { continue; }
-    if (!port) continue;
-    if (await httpStatus(port, '/api/v1/oauth/usage') === 200) { kapPort = String(port); break; }
+    let instance;
+    try { instance = JSON.parse(fs.readFileSync(path.join(instancesDir, name), 'utf8')); } catch (error) { continue; }
+    const port = Number(instance?.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    if (!isFreshHeartbeat(instance.heartbeat_at)) continue;
+    if (!Number.isInteger(instance.pid) || instance.pid <= 0) continue;
+    if (typeof instance.server_id !== 'string' || !instance.server_id) continue;
+    const expectedPid = instance.pid;
+    const session = await probeKap(port, instance.server_id, home, httpRequest, { expectedPid });
+    if (!session) continue;
+    const usage = await httpRequest(port, '/api/v1/oauth/usage', { headers: session.headers });
+    if (usage.status === 200) { kapPort = String(port); break; }
   }
   if (kapPort) {
     ok(`本地服务在线（端口 ${kapPort}，额度接口 200）`);
-    const code = await httpStatus(Number(kapPort), '/kcm/loader.js');
+    const { status: code } = await httpRequest(Number(kapPort), '/kcm/loader.js');
     if (code === 200) ok('本地服务能伺服补丁文件（/kcm/loader.js 200）');
     else warnFn(`本地服务未伺服补丁文件（HTTP ${code}）——面板可能依赖注入标签本地路径`);
   } else {

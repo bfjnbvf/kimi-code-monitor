@@ -65,13 +65,34 @@ function asRequest(req) {
   });
 }
 
-/** 列出全部宠物（不含图集本体，按安装时间正序） */
+function projectMeta({ id, name, author, source, addedAt } = {}) {
+  return { id, name, author, source, addedAt };
+}
+
+/** 列出全部宠物（游标逐条投影元数据，不读取或聚合图集 dataUrl，按安装时间正序） */
 async function list() {
   const db = await openDb();
-  const records = await asRequest(db.transaction(STORE, 'readonly').objectStore(STORE).getAll());
-  return (records || [])
-    .map(({ id, name, author, source, addedAt }) => ({ id, name, author, source, addedAt }))
-    .sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
+  const objectStore = db.transaction(STORE, 'readonly').objectStore(STORE);
+  const records = [];
+  if (typeof objectStore.openCursor === 'function') {
+    await new Promise((resolve, reject) => {
+      const req = objectStore.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        records.push(projectMeta(cursor.value));
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('IndexedDB 请求失败'));
+    });
+  } else {
+    const all = await asRequest(objectStore.getAll());
+    for (const record of all || []) records.push(projectMeta(record));
+  }
+  return records.sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
 }
 
 async function listAll() {

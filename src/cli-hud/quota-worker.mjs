@@ -6,9 +6,108 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { kapAuthHeaders } from '../kap-auth.mjs';
+import { execFileSync } from 'node:child_process';
+import { kapToken } from '../kap-auth.mjs';
 import { quotaPercentage } from '../metrics.js';
 import { isMonthlyPlan, monthlyQuota } from '../quota-plans.js';
+
+export const INSTANCE_HEARTBEAT_MAX_AGE_MS = 90_000;
+const MAX_CLOCK_SKEW_MS = 30_000;
+
+export function isFreshHeartbeat(heartbeatAt, now = Date.now()) {
+  const ts = Number(heartbeatAt);
+  return Number.isFinite(ts) && ts > 0 && now - ts <= INSTANCE_HEARTBEAT_MAX_AGE_MS && ts - now <= MAX_CLOCK_SKEW_MS;
+}
+
+function matchesServerId(body, expectedServerId) {
+  if (typeof expectedServerId !== 'string' || !expectedServerId) return false;
+  return body?.data?.server_id === expectedServerId;
+}
+
+function isKimiProcessCommand(command) {
+  return /kimi/i.test(String(command || '').replace(/\\x20/g, ' '));
+}
+
+function posixProcessCommand(pid) {
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).trim();
+  } catch {
+    return '';
+  }
+}
+
+/** 校验端口当前监听进程：必须提供注册实例的有效 pid 并精确匹配，且进程命令行属于 Kimi。 */
+export function inspectKapListener(port, expectedPid) {
+  if (!Number.isInteger(expectedPid) || expectedPid <= 0) return { ok: false };
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      const pids = new Set();
+      for (const line of out.split('\n')) {
+        const m = /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/i.exec(line.trim());
+        if (m && Number(m[1]) === port) pids.add(Number(m[2]));
+      }
+      if (!pids.has(expectedPid)) return { ok: false };
+      const task = execFileSync('tasklist', ['/FI', `PID eq ${expectedPid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      return { ok: isKimiProcessCommand(task), pid: expectedPid };
+    }
+    const out = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'pcn'], { encoding: 'utf8', timeout: 3000 });
+    const listeners = [];
+    let current = null;
+    for (const line of out.split('\n')) {
+      const tag = line[0];
+      const value = line.slice(1);
+      if (tag === 'p') {
+        current = { pid: Number(value), command: '', addresses: [] };
+        listeners.push(current);
+      } else if (current && tag === 'c') current.command = value;
+      else if (current && tag === 'n') current.addresses.push(value);
+    }
+    for (const listener of listeners) {
+      if (listener.pid !== expectedPid) continue;
+      if (!listener.addresses.some((addr) => addr.endsWith(`:${port}`))) continue;
+      if (isKimiProcessCommand(listener.command) || isKimiProcessCommand(posixProcessCommand(listener.pid))) {
+        return { ok: true, pid: listener.pid };
+      }
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isKimiSpaShell(text) {
+  const html = String(text || '');
+  return /<title>\s*Kimi Code\s*<\/title>/i.test(html) && /src=["']\/boot\.js(?:[?#][^"']*)?["']/i.test(html);
+}
+
+export async function probeLocalKap(port, expectedServerId, home, fetchFn = fetch, timeoutMs = 1200, options = {}) {
+  if (!Number.isInteger(options.expectedPid) || options.expectedPid <= 0) return null;
+  if (typeof expectedServerId !== 'string' || !expectedServerId) return null;
+  const inspectListener = options.inspectListener || inspectKapListener;
+  const ownership = await inspectListener(port, options.expectedPid);
+  if (!ownership?.ok) return null;
+  const base = `http://127.0.0.1:${port}`;
+  const metaUrl = `${base}/api/v1/meta`;
+  const probe = await fetchFn(metaUrl, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+  if (probe.status === 200) {
+    const body = await probe.json().catch(() => null);
+    return matchesServerId(body, expectedServerId) ? { headers: {}, serverId: body.data.server_id } : null;
+  }
+  if (probe.status !== 401) return null;
+  const challenge = await probe.json().catch(() => null);
+  if (challenge?.code !== 40101) return null;
+  // 40101 可被同端口其他服务模仿；发送令牌前必须再核对未授权的 Kimi SPA 外壳与端口属主。
+  const shell = await fetchFn(`${base}/`, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+  if (!shell.ok || !isKimiSpaShell(await shell.text().catch(() => ''))) return null;
+  const token = kapToken(home);
+  if (!token) return null;
+  const headers = { Authorization: `Bearer ${token}` };
+  const verified = await fetchFn(metaUrl, { headers, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+  if (!verified.ok) return null;
+  const body = await verified.json().catch(() => null);
+  return matchesServerId(body, expectedServerId) ? { headers, serverId: body.data.server_id } : null;
+}
 
 export function normalizeQuota(body) {
   // 兼容三种接口结构；空值不算 0%。 / Accept three response shapes; missing data is not zero usage.
@@ -37,17 +136,27 @@ export function normalizeQuota(body) {
   return fiveHour || week || month ? { fiveHour, week, month, period } : null;
 }
 
-export async function fetchQuota(home, fetchFn = fetch) {
+export async function fetchQuota(home, fetchFn = fetch, options = {}) {
   // 注入 fetch 以离线测试。 / Inject fetch for offline tests.
   let names = [];
   const instances = path.join(home, 'server', 'instances');
   try { names = fs.readdirSync(instances).filter(name => name.endsWith('.json')); } catch { /* CLI-only install */ }
   for (const name of names.slice(0, 8)) {
     try {
-      const { port } = JSON.parse(fs.readFileSync(path.join(instances, name), 'utf8'));
+      const instance = JSON.parse(fs.readFileSync(path.join(instances, name), 'utf8'));
+      const { port } = instance;
       if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+      if (!isFreshHeartbeat(instance.heartbeat_at)) continue;
+      if (!Number.isInteger(instance.pid) || instance.pid <= 0) continue;
+      if (typeof instance.server_id !== 'string' || !instance.server_id) continue;
+      const expectedPid = instance.pid;
+      const session = await probeLocalKap(port, instance.server_id, home, fetchFn, 1200, {
+        expectedPid,
+        inspectListener: options.inspectListener
+      });
+      if (!session) continue;
       const response = await fetchFn(`http://127.0.0.1:${port}/api/v1/oauth/usage`, {
-        headers: kapAuthHeaders(home), signal: AbortSignal.timeout(1200), redirect: 'error',
+        headers: session.headers, signal: AbortSignal.timeout(1200), redirect: 'error',
       });
       if (!response.ok) continue;
       const quota = normalizeQuota(await response.json());

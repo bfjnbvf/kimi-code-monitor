@@ -27,6 +27,25 @@ const PETDEX_INSTALL_RE = /https:\/\/petdex\.dev\/install\/([a-z0-9][a-z0-9-]*)/
 const PETDEX_ASSET_RE = /https:\/\/assets\.petdex\.dev\/[^\s"'\\]+/g;
 const PAGE_LIMIT = 2 * 1024 * 1024;
 const HTTP_URL_RE = /https?:\/\/[^\s"'<>\\]+/g;
+const ANCHORED_SLUG_RE = /^[a-z0-9][a-z0-9-]*--[a-z0-9][a-z0-9-]*$/;
+
+// 与 manifest.json host_permissions 及官方画廊对应的下载主机白名单
+const DEFAULT_ALLOWED_HOSTS = Object.freeze([
+  'codexpet.top',
+  'www.codexpet.top',
+  'codex-pets.net',
+  'www.codex-pets.net',
+  'petdex.dev',
+  'www.petdex.dev',
+  'assets.petdex.dev',
+  'raw.githubusercontent.com',
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'codeload.github.com'
+]);
+const MAX_REDIRECTS = 3;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 // zip 解压安全限制
 const ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
@@ -132,21 +151,160 @@ async function readStreamWithLimit(stream, maxBytes) {
   return output;
 }
 
-async function fetchBytes(url, maxBytes = 16 * 1024 * 1024) {
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`下载失败（${resp.status}）：${url}`);
-  // Content-Length 只做预检；实际字节必须在流式读取过程中限量。
-  const declared = Number(resp.headers?.get('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await resp.body?.cancel().catch(() => {});
-    throw new Error('文件过大，已中止');
+function parseIpv4(hostname) {
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return null;
+  const parts = hostname.split('.').map(Number);
+  if (parts.some((part) => part > 255)) return null;
+  return (((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0);
+}
+
+function isPrivateIpv4(ip) {
+  const a = ip >>> 24;
+  const b = (ip >>> 16) & 0xff;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && (b === 0 || b === 168)) return true;
+  if (a === 198 && (b === 18 || b === 19 || b === 51)) return true;
+  if (a === 203 && b === 0) return true;
+  return a >= 224;
+}
+
+function parseIpv6(hostname) {
+  if (!hostname.includes(':') || hostname.split('::').length > 2) return null;
+  const [head, tail] = hostname.split('::');
+  const expand = (part) => {
+    if (!part) return [];
+    const tokens = part.split(':');
+    const groups = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (token.includes('.')) {
+        const v4 = parseIpv4(token);
+        if (v4 === null || i !== tokens.length - 1) return null;
+        groups.push((v4 >>> 16) & 0xffff, v4 & 0xffff);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(token)) return null;
+        groups.push(parseInt(token, 16));
+      }
+    }
+    return groups;
+  };
+  const h = expand(head);
+  const t = expand(tail);
+  if (!h || !t) return null;
+  const missing = 8 - h.length - t.length;
+  if (hostname.includes('::') ? missing < 1 : missing !== 0) return null;
+  return [...h, ...new Array(missing).fill(0), ...t];
+}
+
+function isPrivateIpv6(groups) {
+  if (groups.every((g) => g === 0)) return true;
+  if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true;
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    return isPrivateIpv4(((groups[6] << 16) | groups[7]) >>> 0);
   }
-  if (!resp.body) {
-    const buf = await resp.arrayBuffer();
-    if (buf.byteLength > maxBytes) throw new Error('文件过大，已中止');
-    return buf;
+  if (groups.slice(0, 6).every((g) => g === 0)) {
+    return isPrivateIpv4(((groups[6] << 16) | groups[7]) >>> 0);
   }
-  return (await readStreamWithLimit(resp.body, maxBytes)).buffer;
+  if ((groups[0] & 0xfe00) === 0xfc00) return true;
+  if ((groups[0] & 0xffc0) === 0xfe80) return true;
+  if ((groups[0] & 0xff00) === 0xff00) return true;
+  return groups[0] === 0x2001 && groups[1] === 0x0db8;
+}
+
+function isPrivateOrLocalHostname(rawHostname) {
+  const hostname = String(rawHostname || '').toLowerCase().replace(/\.$/, '');
+  if (!hostname) return true;
+  if (hostname === 'localhost' || hostname.endsWith('.localhost') ||
+      hostname.endsWith('.local') || hostname.endsWith('.internal') ||
+      hostname.endsWith('.lan') || hostname.endsWith('.home.arpa')) {
+    return true;
+  }
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    const groups = parseIpv6(hostname.slice(1, -1));
+    return groups ? isPrivateIpv6(groups) : true;
+  }
+  const ipv4 = parseIpv4(hostname);
+  if (ipv4 !== null) return isPrivateIpv4(ipv4);
+  if (hostname.includes(':')) {
+    const groups = parseIpv6(hostname);
+    return groups ? isPrivateIpv6(groups) : true;
+  }
+  return !hostname.includes('.');
+}
+
+function assertSafeFetchUrl(rawUrl, { allowedHosts = null, requireHttps = false } = {}) {
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error(`下载地址无效：${rawUrl}`);
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error(`仅允许 HTTPS 下载地址：${rawUrl}`);
+  }
+  if (url.username || url.password) {
+    throw new Error('下载地址不允许携带凭据');
+  }
+  const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (isPrivateOrLocalHostname(hostname)) {
+    throw new Error(`已拦截内网/回环下载地址：${hostname}`);
+  }
+  if (requireHttps && url.protocol !== 'https:') {
+    throw new Error(`仅允许 HTTPS 下载地址：${rawUrl}`);
+  }
+  if (allowedHosts) {
+    const allowed = allowedHosts instanceof Set
+      ? allowedHosts
+      : new Set([...allowedHosts].map((host) => String(host).toLowerCase().replace(/\.$/, '')));
+    if (!allowed.has(hostname)) {
+      throw new Error(`不允许的宠物下载主机：${hostname}`);
+    }
+  }
+  return url.href;
+}
+
+async function fetchBytes(url, maxBytes = 16 * 1024 * 1024, options = {}) {
+  const fetchFn = options.fetchFn || globalThis.fetch;
+  const maxRedirects = Number.isInteger(options.maxRedirects) ? options.maxRedirects : MAX_REDIRECTS;
+  const policy = { allowedHosts: options.allowedHosts || null, requireHttps: options.requireHttps === true };
+  let currentUrl = assertSafeFetchUrl(url, policy);
+  for (let redirects = 0; ; redirects += 1) {
+    const resp = await fetchFn(currentUrl, {
+      redirect: 'manual',
+      ...(options.signal ? { signal: options.signal } : {})
+    });
+    if (resp.type === 'opaqueredirect') {
+      // 浏览器 Fetch 对 manual 重定向隐藏 Location；绝不回退到自动跟随，避免请求未校验的内网跳点。
+      await resp.body?.cancel?.().catch(() => {});
+      throw new Error(`当前浏览器环境无法校验重定向目标，已中止下载：${currentUrl}`);
+    }
+    if (REDIRECT_STATUSES.has(resp.status)) {
+      await resp.body?.cancel?.().catch(() => {});
+      if (redirects >= maxRedirects) throw new Error('重定向次数过多，已中止');
+      const location = resp.headers?.get('location');
+      if (!location) throw new Error(`下载重定向缺少 Location（${resp.status}）`);
+      let nextUrl;
+      try { nextUrl = new URL(location, currentUrl).href; } catch { throw new Error('下载重定向地址无效'); }
+      currentUrl = assertSafeFetchUrl(nextUrl, policy);
+      continue;
+    }
+    if (!resp.ok) throw new Error(`下载失败（${resp.status}）：${currentUrl}`);
+    // Content-Length 只做预检；实际字节必须在流式读取过程中限量。
+    const declared = Number(resp.headers?.get('content-length'));
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await resp.body?.cancel().catch(() => {});
+      throw new Error('文件过大，已中止');
+    }
+    if (!resp.body) {
+      const buf = await resp.arrayBuffer();
+      if (buf.byteLength > maxBytes) throw new Error('文件过大，已中止');
+      return buf;
+    }
+    return (await readStreamWithLimit(resp.body, maxBytes)).buffer;
+  }
 }
 
 /* ---------- 最小 ZIP 读取器（local file header 顺序读取，支持 store/deflate） ---------- */
@@ -312,41 +470,60 @@ function imageMime(bytes) {
   throw new Error('宠物图集必须是 WebP 或 PNG');
 }
 
-async function fetchPetData(plan, sourceUrl = '') {
+function petFetchOptions(options) {
+  return {
+    ...options,
+    allowedHosts: options.allowedHosts || DEFAULT_ALLOWED_HOSTS,
+    requireHttps: options.requireHttps !== false
+  };
+}
+
+async function fetchPetData(plan, sourceUrl = '', options = {}, depth = 0) {
+  if (depth > 2) throw new Error('宠物页面解析层级过深');
+  const fetchOptions = petFetchOptions(options);
   let petJsonText = null;
   let imageBytes = null;
   let source = '';
   let author = '';
 
   if (plan.kind === 'page') {
-    const html = new TextDecoder().decode(await fetchBytes(plan.url, PAGE_LIMIT));
-    return fetchPetData(parsePage(html, plan.url), plan.url);
+    const pageUrl = assertSafeFetchUrl(plan.url, fetchOptions);
+    const html = new TextDecoder().decode(await fetchBytes(pageUrl, PAGE_LIMIT, fetchOptions));
+    return fetchPetData(parsePage(html, pageUrl), pageUrl, options, depth + 1);
   }
   if (plan.kind === 'slug') {
+    if (!ANCHORED_SLUG_RE.test(plan.slug)) throw new Error('宠物 slug 不合法');
+    const rawBase = assertSafeFetchUrl(plan.rawBase, fetchOptions).replace(/\/+$/, '');
     source = 'awesome-codex-pet';
     author = plan.slug.split('--', 2)[1] || '';
-    const base = `${plan.rawBase}/pets/${plan.slug}`;
-    petJsonText = new TextDecoder().decode(await fetchBytes(`${base}/pet.json`, 64 * 1024));
-    imageBytes = new Uint8Array(await fetchBytes(`${base}/spritesheet.webp`));
+    const base = `${rawBase}/pets/${plan.slug}`;
+    petJsonText = new TextDecoder().decode(await fetchBytes(`${base}/pet.json`, 64 * 1024, fetchOptions));
+    imageBytes = new Uint8Array(await fetchBytes(`${base}/spritesheet.webp`, 16 * 1024 * 1024, fetchOptions));
   } else if (plan.kind === 'petdex') {
+    const scriptUrl = assertSafeFetchUrl(plan.url, fetchOptions);
     source = 'petdex.dev';
-    const scriptText = new TextDecoder().decode(await fetchBytes(plan.url, PAGE_LIMIT));
+    const scriptText = new TextDecoder().decode(await fetchBytes(scriptUrl, PAGE_LIMIT, fetchOptions));
     const { petJsonUrl, spriteUrl } = parsePetdexScript(scriptText);
-    petJsonText = new TextDecoder().decode(await fetchBytes(petJsonUrl, 64 * 1024));
-    imageBytes = new Uint8Array(await fetchBytes(spriteUrl));
+    petJsonText = new TextDecoder().decode(await fetchBytes(petJsonUrl, 64 * 1024, fetchOptions));
+    imageBytes = new Uint8Array(await fetchBytes(spriteUrl, 16 * 1024 * 1024, fetchOptions));
   } else if (plan.kind === 'pair') {
-    source = new URL(plan.petJsonUrl).hostname;
-    petJsonText = new TextDecoder().decode(await fetchBytes(plan.petJsonUrl, 64 * 1024));
-    imageBytes = new Uint8Array(await fetchBytes(plan.spriteUrl));
-  } else {
-    source = new URL(plan.url).hostname;
-    const files = await unzip(await fetchBytes(plan.url));
+    const petJsonUrl = assertSafeFetchUrl(plan.petJsonUrl, fetchOptions);
+    const spriteUrl = assertSafeFetchUrl(plan.spriteUrl, fetchOptions);
+    source = new URL(petJsonUrl).hostname;
+    petJsonText = new TextDecoder().decode(await fetchBytes(petJsonUrl, 64 * 1024, fetchOptions));
+    imageBytes = new Uint8Array(await fetchBytes(spriteUrl, 16 * 1024 * 1024, fetchOptions));
+  } else if (plan.kind === 'zip') {
+    const zipUrl = assertSafeFetchUrl(plan.url, fetchOptions);
+    source = new URL(zipUrl).hostname;
+    const files = await unzip(await fetchBytes(zipUrl, 16 * 1024 * 1024, fetchOptions));
     const jsonName = [...files.keys()].find((n) => basename(n) === 'pet.json');
     const imageName = [...files.keys()].find((n) => basename(n) === 'spritesheet.webp')
       || [...files.keys()].find((n) => basename(n) === 'spritesheet.png');
     if (!jsonName || !imageName) throw new Error('zip 里缺少 pet.json 或 spritesheet.webp/png');
     petJsonText = new TextDecoder().decode(files.get(jsonName));
     imageBytes = files.get(imageName);
+  } else {
+    throw new Error('未知的宠物下载计划');
   }
 
   let petJson = {};
@@ -372,8 +549,8 @@ async function fetchPetData(plan, sourceUrl = '') {
  * 按下载计划取回宠物素材。
  * @returns {Promise<{dataUrl:string, info:{id:string,name:string,author:string,source:string}}>}
  */
-async function fetchPet(plan) {
-  const { imageBytes, mime, info } = await fetchPetData(plan);
+async function fetchPet(plan, options = {}) {
+  const { imageBytes, mime, info } = await fetchPetData(plan, '', options);
   const blobUrl = URL.createObjectURL(new Blob([imageBytes], { type: mime }));
   try {
     const im = await new Promise((resolve, reject) => {
@@ -393,4 +570,4 @@ async function fetchPet(plan) {
 
 const CodexPetInstall = { parseInput, parsePetdexScript, parsePage, fetchPetData, fetchPet, unzip };
 
-export { parseInput, parsePetdexScript, parsePage, fetchPetData, fetchPet, fetchBytes, unzip, CodexPetInstall };
+export { parseInput, parsePetdexScript, parsePage, fetchPetData, fetchPet, fetchBytes, unzip, DEFAULT_ALLOWED_HOSTS, CodexPetInstall };
