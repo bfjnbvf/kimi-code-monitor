@@ -1,0 +1,163 @@
+export type Locale = "zh" | "en";
+
+const MESSAGES = {
+  zh: {
+    refresh: "刷新",
+    compare: "对比",
+    comparePrevTitle: "与上次修改前的版本一键对比",
+    history: "历史版本",
+    open: "打开",
+    openWith: "选择打开方式",
+    openWithDefault: "默认应用",
+    openWithLoading: "正在获取可用应用…",
+    openWithEmpty: "未检测到可用的打开应用",
+    exportRedline: "导出修订稿",
+    exportRedlineTitle: "生成带 Word 修订记录（.docx）的新文件，可在 Word/WPS 中接受或拒绝修改",
+    exitDiff: "退出对比",
+    switchHistory: "切换历史版本",
+    comparingTitle: "当前对比：{label}（点击切换历史版本）",
+    selectHistory: "选择历史版本",
+    pickOtherDocx: "选择其他 .docx 文件…",
+    clearHistory: "清除历史",
+    clearAllHistory: "清除全部",
+    historyEmpty: "暂无历史版本（打开或刷新文档时会自动记录）",
+    loading: "读取中…",
+    loadingDoc: "正在排版文档…",
+    loadingMedia: "正在加载媒体文件…",
+    diffLoading: "正在对比文档…",
+    previewFailed: "预览失败：{msg}",
+    diffFailed: "对比失败：{msg}",
+    actionFailed: "操作失败：{msg}",
+    openFailed: "无法打开该文件，请确认默认应用可用",
+    snapshotMissing: "该历史版本已不可用",
+    retry: "重试",
+    diffCurrent: "{label} → 当前版本",
+    diffIdentical: "{label} 与当前版本内容一致（无文本差异）",
+    zoomIn: "放大",
+    zoomOut: "缩小",
+    zoomOptions: "缩放选项",
+    zoomOptionsTitle: "点击选择适应宽度、适应高度、实际大小，或直接输入比例",
+    zoomInputLabel: "输入缩放比例",
+    fitWidth: "适应宽度",
+    fitPage: "适应高度",
+    actualSize: "实际大小",
+    redlineSuffix: "-修订稿.docx",
+    diffAuthor: "Kimi 对比",
+    docFallback: "文档",
+    docHeader: "页眉",
+    docTextboxes: "文本框",
+    docFootnotes: "脚注",
+    docEndnotes: "尾注",
+    docComments: "批注",
+    docFooter: "页脚",
+    docLegacyNote: "老版 .doc 格式：已提取文本与结构，复杂图文排版请以默认应用打开为准",
+    docEmpty: "未能从该 .doc 文件中提取到文本内容",
+    excelNoSheets: "工作簿中没有工作表",
+    excelLoadMore: "加载更多（已显示 {shown} / {total} 行）",
+    excelSelectedMany: "已选 {count} 个单元格（{cell} 起）",
+    excelRowsCols: "{rows} 行 × {cols} 列",
+    excelTruncated: "仅加载前 {rows} 行 × {cols} 列",
+    mediaUnsupported: "该媒体编码暂不支持在面板内播放，请使用「默认应用」打开。",
+    errNoConnection: "未能获取本地服务连接，请重新点击文件",
+    errNoConnectionShort: "未能获取本地服务连接",
+    errReadFailed: "读取文件失败（HTTP {status}）",
+    errEmptyFile: "文件内容为空或格式不受支持",
+    errRefreshFailed: "刷新失败（HTTP {status}）",
+    errRefreshEmpty: "刷新后未读取到文件内容",
+    errMediaFailed: "读取媒体文件失败（HTTP {status}）",
+  },
+  en: {
+    refresh: "Refresh",
+    compare: "Compare",
+    comparePrevTitle: "Compare with the previous version",
+    history: "Version history",
+    open: "Open",
+    openWith: "Open with",
+    openWithDefault: "Default app",
+    openWithLoading: "Loading available apps…",
+    openWithEmpty: "No apps found to open this file",
+    exportRedline: "Export redline",
+    exportRedlineTitle: "Save a .docx with tracked changes (accept or reject in Word / WPS)",
+    exitDiff: "Exit compare",
+    switchHistory: "Switch base version",
+    comparingTitle: "Comparing: {label} (click to switch version)",
+    selectHistory: "Select version",
+    pickOtherDocx: "Choose another .docx…",
+    clearHistory: "Clear history",
+    clearAllHistory: "Clear all",
+    historyEmpty: "No history yet (saved automatically on open or refresh)",
+    loading: "Loading…",
+    loadingDoc: "Formatting document…",
+    loadingMedia: "Loading media…",
+    diffLoading: "Comparing documents…",
+    previewFailed: "Preview failed: {msg}",
+    diffFailed: "Comparison failed: {msg}",
+    actionFailed: "Action failed: {msg}",
+    openFailed: "Could not open this file. Make sure a default app is available.",
+    snapshotMissing: "That snapshot is no longer available",
+    retry: "Retry",
+    diffCurrent: "{label} → Current version",
+    diffIdentical: "{label} matches the current version (no text changes)",
+    zoomIn: "Zoom in",
+    zoomOut: "Zoom out",
+    zoomOptions: "Zoom options",
+    zoomOptionsTitle: "Fit width, fit page, actual size, or type a custom zoom",
+    zoomInputLabel: "Enter zoom percentage",
+    fitWidth: "Fit width",
+    fitPage: "Fit page",
+    actualSize: "Actual size",
+    redlineSuffix: "-redline.docx",
+    diffAuthor: "Kimi Compare",
+    docFallback: "Document",
+    docHeader: "Header",
+    docTextboxes: "Text boxes",
+    docFootnotes: "Footnotes",
+    docEndnotes: "Endnotes",
+    docComments: "Comments",
+    docFooter: "Footer",
+    docLegacyNote: "Legacy .doc format: text and structure were extracted. For complex layouts, open in the default app.",
+    docEmpty: "No text content could be extracted from this .doc file",
+    excelNoSheets: "Workbook has no sheets",
+    excelLoadMore: "Load more ({shown} / {total} rows shown)",
+    excelSelectedMany: "{count} cells selected (from {cell})",
+    excelRowsCols: "{rows} rows × {cols} columns",
+    excelTruncated: "only the first {rows} rows × {cols} columns are loaded",
+    mediaUnsupported: "This media codec cannot play in the panel. Use Open in the default app instead.",
+    errNoConnection: "Local service unavailable. Please reopen the file.",
+    errNoConnectionShort: "Local service unavailable",
+    errReadFailed: "Failed to read file (HTTP {status})",
+    errEmptyFile: "File is empty or unsupported",
+    errRefreshFailed: "Refresh failed (HTTP {status})",
+    errRefreshEmpty: "No content returned after refresh",
+    errMediaFailed: "Failed to load media (HTTP {status})",
+  },
+} as const;
+
+export type MessageKey = keyof typeof MESSAGES.zh;
+
+export function getLocale(): Locale {
+  try {
+    const saved = localStorage.getItem("kimi-locale");
+    if (saved === "zh" || saved === "en") return saved;
+  } catch {
+    // ignore storage errors
+  }
+  const lang = document.documentElement.lang || navigator.language || "";
+  return lang.toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+
+export function t(key: MessageKey, params?: Record<string, string | number>): string {
+  const template: string = MESSAGES[getLocale()][key] ?? MESSAGES.en[key];
+  if (!params) return template;
+  return template.replace(/\{(\w+)\}/g, (_, name: string) => String(params[name] ?? `{${name}}`));
+}
+
+export function formatTimestamp(ts: number, withDate = true): string {
+  const locale = getLocale() === "zh" ? "zh-CN" : "en-US";
+  return new Date(ts).toLocaleString(locale, {
+    ...(withDate ? { month: "2-digit", day: "2-digit" } : {}),
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}

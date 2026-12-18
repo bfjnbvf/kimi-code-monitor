@@ -1,0 +1,13 @@
+{
+  "id": "pet",
+  "name": "桌面宠物",
+  "version": "1.0.0",
+  "description": "嵌入面板的桌面宠物功能与素材管理",
+  "adapter": {
+    "runtime": "node",
+    "entry": "adapter.mjs"
+  },
+  "defaultEnabled": false,
+  "bundledWith": "panel",
+  "uninstall": "assets-only"
+}

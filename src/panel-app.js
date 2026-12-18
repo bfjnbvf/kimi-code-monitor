@@ -22,6 +22,7 @@ import {
   initWidgetStructure,
   loadWidgetConfig,
   mountWidget,
+  renderWidgetStructure,
   CONFIG_STORAGE_KEY
 } from './content/widget-structure.js';
 import { initRender, renderAll } from './content/render.js';
@@ -113,13 +114,16 @@ mountWidget(host);
 initCacheHint();
 window.addEventListener('pagehide', disposeCacheHint, { once: true });
 
-// 语言跟随 kimi-locale（桌面端按系统语言预写该键）；
+// 语言跟随 kimi-locale；loader 的看门狗每秒调用，变化时只重建面板结构。
 // 缺省时保持 i18n 模块默认的中文，不跟系统语言走
-try {
-  if (localStorage.getItem('kimi-locale')) syncLocaleFromPage();
-} catch (error) {
-  // localStorage 不可用时保持默认中文
-}
+window.__kcmSyncLocale = () => {
+  try {
+    if (localStorage.getItem('kimi-locale') && syncLocaleFromPage()) renderWidgetStructure();
+  } catch (error) {
+    // localStorage 不可用时保持当前语言
+  }
+};
+window.__kcmSyncLocale();
 
 async function bootstrap() {
   try {

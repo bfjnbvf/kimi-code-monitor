@@ -224,6 +224,7 @@
     let lastStatusElement = null;
     let lastStatusText = '';
     setInterval(() => {
+      window.__kcmSyncLocale?.();
       const host = panelHost || document.getElementById('ksb-panel-host');
       if (host && !host.isConnected) window.__kcmMountInto(host);
       publishDiag();

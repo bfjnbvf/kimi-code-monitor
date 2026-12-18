@@ -81,7 +81,7 @@ test('loader 统计版本不变时不重复加载完整数据', () => {
   }
 });
 
-test('loader 相同诊断文字不重复写 DOM', () => {
+test('loader 看门狗同步语言，相同诊断文字不重复写 DOM', () => {
   const dom = new JSDOM('<!DOCTYPE html><html><head></head><body><aside class="side"><div class="col"></div></aside><span id="kcm-data-status"></span></body></html>', {
     url: 'http://localhost:3000/sessions/session_diag', runScripts: 'outside-only'
   });
@@ -95,6 +95,8 @@ test('loader 相同诊断文字不重复写 DOM', () => {
     if (node.tagName === 'SCRIPT' && typeof node.onerror === 'function') node.onerror();
     return node;
   };
+  let localeSyncs = 0;
+  window.__kcmSyncLocale = () => { localeSyncs += 1; };
   const status = window.document.getElementById('kcm-data-status');
   let value = '';
   let writes = 0;
@@ -107,11 +109,14 @@ test('loader 相同诊断文字不重复写 DOM', () => {
     assert.equal(typeof watchdog, 'function');
     watchdog();
     assert.equal(writes, 1);
+    assert.equal(localeSyncs, 1, '每秒检查应触发语言同步');
     watchdog();
     assert.equal(writes, 1, '相同诊断不重复写入');
+    assert.equal(localeSyncs, 2);
     window.__kcmDebug = { ...window.__kcmDebug, focusedSid: 'changed-session' };
     watchdog();
     assert.equal(writes, 2, '诊断变化仍正常写入');
+    assert.equal(localeSyncs, 3);
   } finally {
     window.close();
   }

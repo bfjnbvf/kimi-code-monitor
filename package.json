@@ -1,6 +1,6 @@
 {
   "name": "kimi-code-monitor",
-  "version": "3.8.1",
+  "version": "3.9.0",
   "private": true,
   "type": "module",
   "description": "Kimi Code 的 Web 扩展、桌面客户端补丁与 CLI HUD",
@@ -14,6 +14,7 @@
     "pack:web": "bash scripts/pack-web.sh",
     "pack:desktop": "node scripts/build-patch.mjs",
     "pack:cli": "bash scripts/pack-cli-hud.sh",
+    "pack:components": "node scripts/build-components.mjs",
     "lint": "eslint src/",
     "test": "node scripts/build.mjs && node scripts/build-cli-hud.mjs && node --test",
     "pack:patch": "node scripts/build-patch.mjs"

@@ -182,6 +182,26 @@ async function main() {
     console.log('建议：确认 Kimi Code 客户端正在运行后重试');
   }
 
+  try {
+    const output = execFileSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'kcmctl.mjs'), 'status', '--json', '--offline', '--app', app], {
+      encoding: 'utf8',
+      env: { ...process.env, KCM_NO_MIGRATE: '1' },
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const components = JSON.parse(output).components;
+    for (const [id, component] of Object.entries(components)) {
+      if (component.status === 'not-installed') {
+        console.log(`INFO  组件 ${id}：未安装`);
+      } else if (component.ok === false) {
+        bad(`组件 ${id} 实际状态异常：${component.actual?.error || '需要修复'}`);
+      } else if (component.local) {
+        ok(`组件 ${id}：${component.local}（${component.enabled ? '开启' : '关闭'}）`);
+      }
+    }
+  } catch (error) {
+    bad(`组件状态检查失败：${error.message}`);
+  }
+
   console.log('-----');
   console.log(`结论：PASS=${pass} FAIL=${fail} WARN=${warn}`);
   if (fail === 0) console.log('外部检查全部通过。页面内状态请按 doctor.md 的页面级通道继续。');

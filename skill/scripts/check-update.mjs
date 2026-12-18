@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { findClientApp, readPanelVersion } from '../../src/client-app.mjs';
+import { findClientApp } from '../../src/client-app.mjs';
+import { decideComponents, extractChangelog, parseRegistry, changelogUrl, installedPath } from '../../src/component-registry.mjs';
+import { migrateInstalled } from './kcmctl.mjs';
 
-const REMOTE_MAINTENANCE = 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/skill/MAINTENANCE.md';
+const REGISTRY_URL = 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json';
 const RELEASE_PATH = /^\/bfjnbvf\/kimi-code-monitor\/releases\/download\/[^/]+\/[^/]+$/;
 
 export function compareVersions(left, right) {
@@ -118,34 +120,17 @@ function fetchText(url, redirectsLeft = 3) {
   });
 }
 
-function localSkillVersion() {
-  const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const primary = path.join(skillRoot, 'MAINTENANCE.md');
-  const file = fs.existsSync(primary) ? primary : path.join(skillRoot, 'MAINTENANCE');
-  const text = fs.readFileSync(file, 'utf8');
-  const version = text.match(/^skill-version:\s*(.+)$/m)?.[1].trim();
-  if (!version) throw new Error('本地技能说明书缺少 skill-version');
-  return version;
-}
-
 function printHuman(result) {
   console.log(`INFO  客户端：${result.app}`);
-  console.log(`INFO  本地技能：${result.local.skillVersion}`);
-  console.log(`INFO  本地面板：${result.local.patchVersion || (result.local.panelStatus === 'not-installed' ? '未安装' : '未知')}`);
-  console.log(`INFO  远端技能：${result.remote.skillVersion}`);
-  console.log(`INFO  远端面板：${result.remote.patchVersion}`);
-  for (const [name, component] of [['SKILL', result.skill], ['PATCH', result.patch]]) {
-    if (component.status === 'update') console.log(`${name}  需要更新（${component.local} → ${component.remote}）`);
-    else if (component.status === 'up-to-date') console.log(`${name}  已是最新（${component.local}）`);
-    else if (component.status === 'ahead') console.log(`${name}  本地版本高于远端（${component.local} > ${component.remote}），不降级`);
-    else if (component.status === 'not-installed') console.log(`${name}  面板未安装，需要安装 ${component.remote}`);
-    else console.log(`${name}  版本未知，请先运行 doctor.mjs`);
+  for (const [id, component] of Object.entries(result.components)) {
+    const enabled = component.enabled === null ? '' : component.enabled ? ' · 开启' : ' · 关闭';
+    if (component.status === 'update') console.log(`${id}  需要更新（${component.local} → ${component.remote}）${enabled}`);
+    else if (component.status === 'up-to-date') console.log(`${id}  已是最新（${component.local}）${enabled}`);
+    else if (component.status === 'ahead') console.log(`${id}  本地版本高于远端（${component.local} > ${component.remote}），不降级`);
+    else console.log(`${id}  未安装，可安装 ${component.remote}`);
   }
-  const labels = { skill: '更新技能', patch: '更新面板', install: '安装面板', doctor: '先自检面板' };
-  const summary = result.actions.length ? result.actions.map((action) => labels[action]).join(' · ') : '无需更新';
-  if (result.actions.length === 1 && result.actions[0] === 'patch') console.log('SUMMARY  仅更新面板');
-  else
-  console.log(`SUMMARY  ${summary}`);
+  const updates = Object.values(result.components).filter((component) => component.action === 'update');
+  console.log(`SUMMARY  ${updates.length ? `可更新 ${updates.length} 个组件；新组件不会自动安装` : '无需更新'}`);
 }
 
 async function main() {
@@ -161,22 +146,20 @@ async function main() {
 
   const app = findClientApp({ app: appArg });
   if (!app) throw new Error('未找到 Kimi Code 桌面客户端；可用 --app 指定客户端目录');
-  const panel = readPanelVersion(app);
-  const local = localSkillVersion();
-  const remote = parseMaintenance(await fetchText(REMOTE_MAINTENANCE));
-  const plan = decideUpdate({
-    localSkillVersion: local,
-    remoteSkillVersion: remote.skillVersion,
-    remotePatchVersion: remote.patchVersion,
-    panel,
-  });
-  const result = {
-    app,
-    distDir: panel.distDir,
-    local: { skillVersion: local, patchVersion: panel.version || null, panelStatus: panel.status },
-    remote,
-    ...plan,
-  };
+  const installed = migrateInstalled('', app);
+  const registry = process.env.KCM_REGISTRY_FILE
+    ? parseRegistry(fs.readFileSync(process.env.KCM_REGISTRY_FILE, 'utf8'))
+    : parseRegistry(await fetchText(REGISTRY_URL));
+  const components = decideComponents(registry, installed);
+  const changelogs = {};
+  for (const [id, component] of Object.entries(components)) {
+    if (component.status !== 'update') continue;
+    const text = process.env.KCM_PACKAGE_ROOT
+      ? fs.readFileSync(path.join(process.env.KCM_PACKAGE_ROOT, registry.components[id].changelog), 'utf8')
+      : await fetchText(changelogUrl(registry, id));
+    changelogs[id] = extractChangelog(text, component.local, component.remote);
+  }
+  const result = { app, file: installedPath(), components, changelogs };
   if (json) console.log(JSON.stringify(result, null, 2));
   else printHuman(result);
 }

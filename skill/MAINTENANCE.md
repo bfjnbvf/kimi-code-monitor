@@ -1,10 +1,19 @@
-skill-version: 14.2
-patch-version: 3.8.1
+skill-version: 15.0
+patch-version: 3.9.0
 repo: https://github.com/bfjnbvf/kimi-code-monitor
-skill-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v3.8.1/kimi-code-monitor-skill-v3.8.1.zip
-patch-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v3.8.1/kimi-code-monitor-desktop-v3.8.1.zip
+skill-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v3.9.0/kimi-code-monitor-skill-v3.9.0.zip
+patch-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v3.9.0/kimi-code-monitor-desktop-v3.9.0.zip
 
 # 更新记录
+
+## 15.0（2026-12-18）
+
+配套补丁 3.9.0：
+
+- **运维技能 15.0：JSON 组件管理**：技能、面板与组件统一通过 `releases/registry.json` 检查版本和下载产物，新增 `kcmctl.mjs` 生命周期执行器与本机 `installed.json` 状态记录
+- **组件状态保持**：支持独立安装、开关、更新、卸载与修复；首次从现有安装迁移时不重新下载健康组件，客户端升级后按原状态恢复
+- **配套面板 3.9.0：语言自动跟随**：客户端设置切换中英文后，面板约在一秒内自动重绘，无需手动刷新
+- **宠物联动规则**：宠物代码继续嵌入面板；卸载宠物仅关闭功能并删除已下载素材，卸载面板时同步清理宠物及其素材
 
 ## 14.2（2026-11-27）
 

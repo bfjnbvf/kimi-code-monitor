@@ -116,6 +116,35 @@ test('panel-app：挂载出与侧栏一致的 #ksb-widget，默认布局分区�
   }
 });
 
+test('panel-app：跟随客户端语言设置自动在中英文之间重绘', async () => {
+  const { window } = createPage();
+  try {
+    const ready = new Promise((resolve) => window.addEventListener('kcm:panel-ready', resolve));
+    injectScript(window, 'dist/panel-app.js');
+    await ready;
+    await tick(window);
+
+    const label = () => window.document.getElementById('ksb-pet-label');
+    const petModule = () => window.document.querySelector('.ksb-module[data-module="pet"]');
+    assert.equal(label().textContent, '今日消耗', '没有语言设置时保持中文');
+
+    const originalModule = petModule();
+    window.__kcmSyncLocale();
+    assert.equal(petModule(), originalModule, '语言未变化时不重复重绘');
+
+    window.localStorage.setItem('kimi-locale', 'en');
+    window.__kcmSyncLocale();
+    assert.equal(label().textContent, "Today's usage");
+    assert.notEqual(petModule(), originalModule, '语言变化时应重建面板结构');
+
+    window.localStorage.setItem('kimi-locale', 'zh');
+    window.__kcmSyncLocale();
+    assert.equal(label().textContent, '今日消耗', '切回中文无需刷新页面');
+  } finally {
+    window.close();
+  }
+});
+
 test('panel-app：桥接消息驱动额度 / 统计 / 会话事件渲染', async () => {
   const { dom, window } = createPage();
   try {

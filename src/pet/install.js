@@ -223,7 +223,10 @@ function validateCentralDirectory(bytes, view, localEntries) {
  * @param {ArrayBuffer} buf
  * @returns {Promise<Map<string, Uint8Array>>} 文件名 → 内容
  */
-async function unzip(buf) {
+async function unzip(buf, {
+  maxTotalBytes = ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES,
+  maxEntryBytes = ZIP_MAX_ENTRY_UNCOMPRESSED_BYTES,
+} = {}) {
   const bytes = new Uint8Array(buf);
   const view = new DataView(buf);
   const files = new Map();
@@ -254,10 +257,10 @@ async function unzip(buf) {
       throw new Error(`zip store 方式大小不一致：${name}`);
     }
 
-    const remainingTotal = ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressed;
-    const maxOutput = Math.min(ZIP_MAX_ENTRY_UNCOMPRESSED_BYTES, remainingTotal);
+    const remainingTotal = maxTotalBytes - totalUncompressed;
+    const maxOutput = Math.min(maxEntryBytes, remainingTotal);
     // header 只做提前拒绝；deflate 实际输出仍由 inflateRaw 流式限量。
-    if (uncompressedSize > ZIP_MAX_ENTRY_UNCOMPRESSED_BYTES) {
+    if (uncompressedSize > maxEntryBytes) {
       throw new Error('zip 单文件解压后大小超出安全限制');
     }
     if (uncompressedSize > remainingTotal) {

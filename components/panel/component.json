@@ -1,0 +1,11 @@
+{
+  "id": "panel",
+  "name": "用量监控面板",
+  "version": "3.9.0",
+  "description": "Kimi Code 侧栏用量、额度与统计面板",
+  "adapter": {
+    "runtime": "node",
+    "entry": "adapter.mjs"
+  },
+  "defaultEnabled": true
+}

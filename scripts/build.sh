@@ -28,12 +28,27 @@ for script in skill/scripts/*.mjs; do
     --bundle --platform=node --format=esm --target=node16 --log-level=warning \
     --outfile="$SKILL_STAGE/kimi-code-monitor/scripts/$name"
 done
+# 首次 JSON 迁移所需的适配器随技能附带；后续更新也可从组件包单独取得。
+cp components/skill/component.json "$SKILL_STAGE/kimi-code-monitor/component.json"
+mkdir -p "$SKILL_STAGE/kimi-code-monitor/adapters/panel" "$SKILL_STAGE/kimi-code-monitor/adapters/pet"
+cp -R dist-patch/. "$SKILL_STAGE/kimi-code-monitor/adapters/panel/"
+cp components/panel/component.json components/panel/adapter.mjs "$SKILL_STAGE/kimi-code-monitor/adapters/panel/"
+cp src/client-app.mjs "$SKILL_STAGE/kimi-code-monitor/adapters/panel/client-app.mjs"
+cp components/pet/component.json components/pet/adapter.mjs "$SKILL_STAGE/kimi-code-monitor/adapters/pet/"
+cp src/client-app.mjs "$SKILL_STAGE/kimi-code-monitor/adapters/pet/client-app.mjs"
+./node_modules/.bin/esbuild skill/scripts/pet-manager.mjs --bundle --platform=node --format=esm --target=node18 --log-level=warning --outfile="$SKILL_STAGE/kimi-code-monitor/adapters/pet/pet-manager.mjs"
+mkdir -p "$SKILL_STAGE/kimi-code-monitor/adapters/preview"
+cp components/preview/component.json components/preview/adapter.mjs "$SKILL_STAGE/kimi-code-monitor/adapters/preview/"
+cp src/client-app.mjs "$SKILL_STAGE/kimi-code-monitor/adapters/preview/client-app.mjs"
+cp components/preview/dist/kfp.js "$SKILL_STAGE/kimi-code-monitor/adapters/preview/kfp.js"
+cp -R components/preview/node_modules/docxodus/dist/wasm "$SKILL_STAGE/kimi-code-monitor/adapters/preview/wasm"
 # 发行包必须自包含：任何仓库相对 src 引用都说明有脚本漏打包，直接中止
 node -e "const fs=require('fs'),path=require('path');const walk=(dir)=>fs.readdirSync(dir,{withFileTypes:true}).flatMap((entry)=>entry.isDirectory()?walk(path.join(dir,entry.name)):[path.join(dir,entry.name)]);for(const file of walk(process.argv[1])){if(!file.endsWith('.mjs'))continue;const text=fs.readFileSync(file,'utf8');if(text.includes('../../src/'))throw new Error('技能脚本仍含开发仓库相对引用：'+file)}" "$SKILL_STAGE/kimi-code-monitor/scripts"
 rm -f "$SKILL_OUT"
 (cd "$SKILL_STAGE" && zip -rq "$OLDPWD/$SKILL_OUT" kimi-code-monitor -x "*.DS_Store")
 rm -rf "$SKILL_STAGE"
 unzip -t "$SKILL_OUT" >/dev/null
+node scripts/build-components.mjs
 
 shasum -a 256 \
   "kimi-code-monitor-web-v${VERSION}.zip" \

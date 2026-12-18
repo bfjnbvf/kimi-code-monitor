@@ -1,0 +1,11 @@
+{
+  "id": "skill",
+  "name": "KCM 管理技能",
+  "version": "15.0",
+  "description": "Kimi Code 面板与组件的统一管理入口",
+  "adapter": {
+    "runtime": "node",
+    "entry": "builtin:skill"
+  },
+  "defaultEnabled": true
+}

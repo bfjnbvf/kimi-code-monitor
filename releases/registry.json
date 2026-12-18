@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "repo": "https://github.com/bfjnbvf/kimi-code-monitor",
+  "components": {
+    "skill": {
+      "version": "15.0",
+      "ref": "41f6f9d7c191fb7478f9bd6a4fa6918a7254ce9d",
+      "payload": "releases/skill/kcm-skill-v3.9.0.zip",
+      "sha256": "a2e8a6fc87da60329141f6dc04a5bb98a89ba5654ee85bbccb70eec32b7ab701",
+      "changelog": "components/skill/CHANGELOG.md"
+    },
+    "panel": {
+      "version": "3.9.0",
+      "ref": "41f6f9d7c191fb7478f9bd6a4fa6918a7254ce9d",
+      "payload": "releases/panel/kcm-panel-v3.9.0.zip",
+      "sha256": "5b4cbd7d27c966b3d8561f7044e76e298352ee963eb75714d9d2e9379c7f20fb",
+      "changelog": "components/panel/CHANGELOG.md"
+    },
+    "pet": {
+      "version": "1.0.0",
+      "ref": "41f6f9d7c191fb7478f9bd6a4fa6918a7254ce9d",
+      "payload": "releases/pet/kcm-pet-v1.0.0.zip",
+      "sha256": "7ca48fbe20113eae2e620f48358d5a3d3ec2d42fc1939a29948adcca087c73d7",
+      "changelog": "components/pet/CHANGELOG.md"
+    },
+    "preview": {
+      "version": "0.4.2",
+      "ref": "41f6f9d7c191fb7478f9bd6a4fa6918a7254ce9d",
+      "payload": "releases/preview/kcm-preview-v0.4.2.zip",
+      "sha256": "b34b6bb3bd6ad9bf55a9dffe7f95114a38521e7a3b6e304abf87ff710c193c6d",
+      "changelog": "components/preview/CHANGELOG.md"
+    }
+  }
+}
