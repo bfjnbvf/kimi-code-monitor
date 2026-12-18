@@ -56,9 +56,9 @@ export function registryInstances(home = defaultHome(), now = Date.now()) {
       const port = Number(info?.port);
       if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
       if (!isFreshHeartbeat(info?.heartbeat_at, now)) continue;
-      const entry = { port, serverId: typeof info.server_id === 'string' ? info.server_id : '', heartbeatAt: Number(info.heartbeat_at) };
-      if (Number.isInteger(info.pid) && info.pid > 0) entry.pid = info.pid;
-      found.push(entry);
+      if (!Number.isInteger(info.pid) || info.pid <= 0) continue;
+      if (typeof info.server_id !== 'string' || !info.server_id) continue;
+      found.push({ port, serverId: info.server_id, pid: info.pid, heartbeatAt: Number(info.heartbeat_at) });
     } catch (error) {
       // 半个写坏的文件跳过
     }
@@ -93,9 +93,8 @@ function listeningPorts() {
 }
 
 function matchesServerId(body, expectedServerId) {
-  const serverId = body?.data?.server_id;
-  if (typeof serverId !== 'string' || !serverId) return false;
-  return !expectedServerId || serverId === expectedServerId;
+  if (typeof expectedServerId !== 'string' || !expectedServerId) return false;
+  return body?.data?.server_id === expectedServerId;
 }
 
 function isKimiProcessCommand(command) {
@@ -110,9 +109,9 @@ function posixProcessCommand(pid) {
   }
 }
 
-/** 校验端口当前监听进程：实例带 pid 时必须精确匹配，且进程命令行属于 Kimi（端口复用无法伪造）。 */
+/** 校验端口当前监听进程：必须提供注册实例的有效 pid 并精确匹配，且进程命令行属于 Kimi。 */
 export function inspectKapListener(port, expectedPid) {
-  const expected = Number.isInteger(expectedPid) && expectedPid > 0 ? expectedPid : null;
+  if (!Number.isInteger(expectedPid) || expectedPid <= 0) return { ok: false };
   try {
     if (process.platform === 'win32') {
       const out = execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
@@ -121,12 +120,9 @@ export function inspectKapListener(port, expectedPid) {
         const m = /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/i.exec(line.trim());
         if (m && Number(m[1]) === port) pids.add(Number(m[2]));
       }
-      for (const pid of pids) {
-        if (expected !== null && pid !== expected) continue;
-        const task = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
-        if (isKimiProcessCommand(task)) return { ok: true, pid };
-      }
-      return { ok: false };
+      if (!pids.has(expectedPid)) return { ok: false };
+      const task = execFileSync('tasklist', ['/FI', `PID eq ${expectedPid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      return { ok: isKimiProcessCommand(task), pid: expectedPid };
     }
     const out = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'pcn'], { encoding: 'utf8', timeout: 3000 });
     const listeners = [];
@@ -141,9 +137,8 @@ export function inspectKapListener(port, expectedPid) {
       else if (current && tag === 'n') current.addresses.push(value);
     }
     for (const listener of listeners) {
-      if (!Number.isInteger(listener.pid) || listener.pid <= 0) continue;
+      if (listener.pid !== expectedPid) continue;
       if (!listener.addresses.some((addr) => addr.endsWith(`:${port}`))) continue;
-      if (expected !== null && listener.pid !== expected) continue;
       if (isKimiProcessCommand(listener.command) || isKimiProcessCommand(posixProcessCommand(listener.pid))) {
         return { ok: true, pid: listener.pid };
       }
@@ -163,15 +158,22 @@ function isKimiSpaShell(text) {
  *  才读取并携带 server.token 复核 server_id，避免端口复用或伪造 40101 时泄露令牌。 */
 export async function findKap(portArg, { fetchFn = fetch, home = defaultHome(), now = Date.now(), inspectListener = inspectKapListener, discoverPorts = listeningPorts } = {}) {
   const registered = registryInstances(home, now);
-  const candidates = portArg
-    ? (() => {
-        const port = Number(portArg);
-        const matched = registered.find((item) => item.port === port);
-        return [{ port, serverId: matched?.serverId || '', pid: matched?.pid }];
-      })()
-    : [...registered, ...discoverPorts().map((port) => ({ port, serverId: '', pid: undefined }))];
+  let candidates;
+  if (portArg) {
+    // 手动 --port 也必须命中新鲜注册实例（含有效 pid 与 server_id），否则 fail closed。
+    candidates = registered.filter((item) => item.port === Number(portArg));
+  } else {
+    // 端口扫描兜底只调整候选优先级，绝不引入未注册端口。
+    const discovered = discoverPorts();
+    candidates = [...registered].sort((a, b) => {
+      const ai = discovered.indexOf(a.port);
+      const bi = discovered.indexOf(b.port);
+      return (ai === -1 ? discovered.length : ai) - (bi === -1 ? discovered.length : bi) || b.heartbeatAt - a.heartbeatAt;
+    });
+  }
   for (const { port, serverId, pid } of candidates) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    if (!Number.isInteger(pid) || pid <= 0 || !serverId) continue;
     try {
       const ownership = await inspectListener(port, pid);
       if (!ownership?.ok) continue;

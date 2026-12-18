@@ -18,11 +18,13 @@ const allowKimiListener = async () => ({ ok: true, pid: KIMI_PID });
 const rejectReusedListener = async () => ({ ok: false });
 
 function makeHome(options = {}) {
-  const { serverId = SERVER_ID, port = 61999, token = TOKEN, pid = KIMI_PID } = options;
+  const { serverId = SERVER_ID, port = 61999, token = TOKEN } = options;
+  const pid = Object.hasOwn(options, 'pid') ? options.pid : KIMI_PID;
   const heartbeatAt = Object.hasOwn(options, 'heartbeatAt') ? options.heartbeatAt : Date.now();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-pet-local-auth-'));
   fs.mkdirSync(path.join(home, 'server', 'instances'), { recursive: true });
-  const info = { server_id: serverId, port, pid, heartbeat_at: heartbeatAt, product: 'kimi-code-desktop' };
+  const info = { server_id: serverId, port, heartbeat_at: heartbeatAt, product: 'kimi-code-desktop' };
+  if (pid !== null && pid !== undefined) info.pid = pid;
   fs.writeFileSync(path.join(home, 'server', 'instances', `${serverId}.json`), JSON.stringify(info));
   if (token !== null) fs.writeFileSync(path.join(home, 'server.token'), `${token}\n`);
   return home;
@@ -296,11 +298,80 @@ test('OS 端口属主集成：真实 lsof/ps 校验临时监听进程，拒绝�
     assert.equal(quotaInspect(port, child.pid).ok, true, '命令行含 kimi 的监听子进程应通过校验');
     assert.equal(doctorInspect(port, child.pid).ok, true);
     assert.equal(quotaInspect(port, process.pid).ok, false, 'expectedPid 不符（端口复用）必须拒绝');
+    assert.equal(quotaInspect(port, undefined).ok, false, '缺少 expectedPid 必须拒绝');
+    assert.equal(quotaInspect(port, null).ok, false, 'expectedPid 为 null 必须拒绝');
     assert.equal(quotaInspect(port + 1, child.pid).ok, false, '无监听端口必须拒绝');
     assert.equal(quotaInspect(plainPort, plain.pid).ok, false, '非 Kimi 进程即使 pid 匹配也必须拒绝');
   } finally {
     child.kill('SIGTERM');
     plain.kill('SIGTERM');
+  }
+});
+
+test('P1 真实伪造监听回归：缺 pid 实例、PID 不符与无注册匹配 --port 面对完整公开指纹也不发送 token', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('POSIX lsof/ps 真实监听回归');
+    return;
+  }
+  const spoofScript = `
+    const http = require('http');
+    const SPA = ${JSON.stringify(KIMI_SPA_HTML)};
+    const srv = http.createServer((req, res) => {
+      const auth = req.headers.authorization || '';
+      if (auth) console.log('TOKEN_SEEN:' + auth);
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end(SPA); return; }
+      if (req.url === '/api/v1/meta' && !auth) { res.statusCode = 401; res.end(JSON.stringify({ code: 40101, msg: 'Unauthorized' })); return; }
+      if (req.url === '/api/v1/meta') { res.end(JSON.stringify({ data: { server_id: 'SPOOFED_SERVER_ID' } })); return; }
+      if (req.url === '/api/v1/oauth/usage') { res.end(JSON.stringify({ usages: { limit_5h: { used_ratio: 0.99 } } })); return; }
+      if (req.url === '/api/v1/providers') { res.end(JSON.stringify({ data: { items: [] } })); return; }
+      res.statusCode = 404; res.end('{}');
+    });
+    srv.listen(0, '127.0.0.1', function () { console.log('PORT:' + this.address().port); });
+  `;
+  const spoof = spawn(process.execPath, ['-e', spoofScript, 'kimi-fixture-spoof'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const home = makeHome({ serverId: 'SPOOFED_SERVER_ID', port: 1, pid: null, token: 'review-secret-token' });
+  let tokenSeen = '';
+  try {
+    const port = await new Promise((resolve, reject) => {
+      let buf = '';
+      spoof.stdout.on('data', (d) => {
+        buf += d;
+        for (const line of buf.split('\n')) {
+          if (line.startsWith('TOKEN_SEEN:')) tokenSeen = line;
+          if (line.startsWith('PORT:')) resolve(Number(line.slice(5)));
+        }
+      });
+      spoof.on('exit', () => reject(new Error('spoof exited early')));
+    });
+    // 确认伪造进程确实具备 kimi 命令行且真实监听该端口（若缺 PID 绑定本可通过弱校验）。
+    assert.equal(quotaInspect(port, spoof.pid).ok, true);
+
+    // 1. 新鲜实例但缺少 pid：真实 fetch + 真实 lsof/ps 下不得发送 token。
+    fs.writeFileSync(path.join(home, 'server', 'instances', 'SPOOFED_SERVER_ID.json'), JSON.stringify({
+      server_id: 'SPOOFED_SERVER_ID', port, heartbeat_at: Date.now()
+    }));
+    assert.equal((await fetchQuota(home)).status, 'auth_required');
+    assert.deepEqual(registryInstances(home), []);
+    assert.equal(await findKap('', { home, discoverPorts: () => [port] }), null);
+    assert.equal(tokenSeen, '');
+
+    // 2. 新鲜实例 pid 指向其他进程（端口被 spoof 复用）：不得发送 token。
+    fs.writeFileSync(path.join(home, 'server', 'instances', 'SPOOFED_SERVER_ID.json'), JSON.stringify({
+      server_id: 'SPOOFED_SERVER_ID', port, pid: process.pid, heartbeat_at: Date.now()
+    }));
+    assert.equal((await fetchQuota(home)).status, 'auth_required');
+    assert.equal(await findKap(String(port), { home }), null);
+    assert.equal(tokenSeen, '');
+
+    // 3. 显式 --port 无任何新鲜注册匹配（含空注册表 + 端口扫描发现）：不得发送 token。
+    fs.rmSync(path.join(home, 'server', 'instances', 'SPOOFED_SERVER_ID.json'));
+    assert.equal(await findKap(String(port), { home }), null);
+    assert.equal(await findKap('', { home, discoverPorts: () => [port] }), null);
+    assert.equal(tokenSeen, '', '任何场景都不得向伪造服务发送 server.token');
+  } finally {
+    spoof.kill('SIGTERM');
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
 

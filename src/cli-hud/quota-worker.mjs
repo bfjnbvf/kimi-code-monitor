@@ -20,9 +20,8 @@ export function isFreshHeartbeat(heartbeatAt, now = Date.now()) {
 }
 
 function matchesServerId(body, expectedServerId) {
-  const serverId = body?.data?.server_id;
-  if (typeof serverId !== 'string' || !serverId) return false;
-  return !expectedServerId || serverId === expectedServerId;
+  if (typeof expectedServerId !== 'string' || !expectedServerId) return false;
+  return body?.data?.server_id === expectedServerId;
 }
 
 function isKimiProcessCommand(command) {
@@ -37,9 +36,9 @@ function posixProcessCommand(pid) {
   }
 }
 
-/** 校验端口当前监听进程：实例带 pid 时必须精确匹配，且进程命令行属于 Kimi（端口复用无法伪造）。 */
+/** 校验端口当前监听进程：必须提供注册实例的有效 pid 并精确匹配，且进程命令行属于 Kimi。 */
 export function inspectKapListener(port, expectedPid) {
-  const expected = Number.isInteger(expectedPid) && expectedPid > 0 ? expectedPid : null;
+  if (!Number.isInteger(expectedPid) || expectedPid <= 0) return { ok: false };
   try {
     if (process.platform === 'win32') {
       const out = execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
@@ -48,12 +47,9 @@ export function inspectKapListener(port, expectedPid) {
         const m = /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/i.exec(line.trim());
         if (m && Number(m[1]) === port) pids.add(Number(m[2]));
       }
-      for (const pid of pids) {
-        if (expected !== null && pid !== expected) continue;
-        const task = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
-        if (isKimiProcessCommand(task)) return { ok: true, pid };
-      }
-      return { ok: false };
+      if (!pids.has(expectedPid)) return { ok: false };
+      const task = execFileSync('tasklist', ['/FI', `PID eq ${expectedPid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      return { ok: isKimiProcessCommand(task), pid: expectedPid };
     }
     const out = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'pcn'], { encoding: 'utf8', timeout: 3000 });
     const listeners = [];
@@ -68,9 +64,8 @@ export function inspectKapListener(port, expectedPid) {
       else if (current && tag === 'n') current.addresses.push(value);
     }
     for (const listener of listeners) {
-      if (!Number.isInteger(listener.pid) || listener.pid <= 0) continue;
+      if (listener.pid !== expectedPid) continue;
       if (!listener.addresses.some((addr) => addr.endsWith(`:${port}`))) continue;
-      if (expected !== null && listener.pid !== expected) continue;
       if (isKimiProcessCommand(listener.command) || isKimiProcessCommand(posixProcessCommand(listener.pid))) {
         return { ok: true, pid: listener.pid };
       }
@@ -87,6 +82,8 @@ function isKimiSpaShell(text) {
 }
 
 export async function probeLocalKap(port, expectedServerId, home, fetchFn = fetch, timeoutMs = 1200, options = {}) {
+  if (!Number.isInteger(options.expectedPid) || options.expectedPid <= 0) return null;
+  if (typeof expectedServerId !== 'string' || !expectedServerId) return null;
   const inspectListener = options.inspectListener || inspectKapListener;
   const ownership = await inspectListener(port, options.expectedPid);
   if (!ownership?.ok) return null;
@@ -150,7 +147,9 @@ export async function fetchQuota(home, fetchFn = fetch, options = {}) {
       const { port } = instance;
       if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
       if (!isFreshHeartbeat(instance.heartbeat_at)) continue;
-      const expectedPid = Number.isInteger(instance.pid) && instance.pid > 0 ? instance.pid : undefined;
+      if (!Number.isInteger(instance.pid) || instance.pid <= 0) continue;
+      if (typeof instance.server_id !== 'string' || !instance.server_id) continue;
+      const expectedPid = instance.pid;
       const session = await probeLocalKap(port, instance.server_id, home, fetchFn, 1200, {
         expectedPid,
         inspectListener: options.inspectListener
