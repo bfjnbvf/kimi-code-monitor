@@ -16,25 +16,27 @@ kimi-code-monitor 是 Kimi Code 桌面客户端监控面板的运维技能：安
 1. 下载技能包（GitHub Release 版本化资产；版本号见包内 `MAINTENANCE.md`）：
 
    ```text
-   https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/kimi-code-monitor-skill-v3.8.1.zip
+   https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/kimi-code-monitor-skill-v3.9.0.zip
    ```
+
+   下载同 Release 的 `SHA256SUMS`，核对清单中 `kimi-code-monitor-skill-v3.9.0.zip` 对应行的 SHA-256（macOS：`shasum -a 256 /tmp/kcm-skill.zip`；Windows：`Get-FileHash "$env:TEMP\kcm-skill.zip" -Algorithm SHA256`）。`SHA256SUMS` 同时列出四个主资产与 `releases/` 下全部组件 ZIP，只需比对自己下载的文件；页面 URL 里的短哈希不能替代 SHA-256 校验。
 
 2. 解压到 Kimi Code 技能目录（包内顶层即 `kimi-code-monitor/` 目录，**勿再套一层**）：
 
    ```bash
    # macOS / Linux
-   curl -fsSL -o /tmp/kcm-skill.zip "https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/kimi-code-monitor-skill-v3.8.1.zip" \
+   curl -fsSL -o /tmp/kcm-skill.zip "https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/kimi-code-monitor-skill-v3.9.0.zip" \
      && mkdir -p ~/.kimi-code/skills \
      && unzip -o /tmp/kcm-skill.zip -d ~/.kimi-code/skills/
    ```
 
    ```powershell
    # Windows（PowerShell）
-   Invoke-WebRequest -Uri "https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/kimi-code-monitor-skill-v3.8.1.zip" -OutFile "$env:TEMP\kcm-skill.zip"
+   Invoke-WebRequest -Uri "https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/kimi-code-monitor-skill-v3.9.0.zip" -OutFile "$env:TEMP\kcm-skill.zip"
    Expand-Archive -Path "$env:TEMP\kcm-skill.zip" -DestinationPath "$env:USERPROFILE\.kimi-code\skills\" -Force
    ```
 
-3. 验证：`~/.kimi-code/skills/kimi-code-monitor/SKILL.md` 存在，且包内说明书的 skill-version 与远端最新说明书一致；不一致则停止并报告（Windows 为 `%USERPROFILE%\.kimi-code\skills\kimi-code-monitor\SKILL.md`）。
+3. 验证：`~/.kimi-code/skills/kimi-code-monitor/SKILL.md` 存在，包内 `MAINTENANCE.md` 顶部的 `skill-version` 与 `patch-version` 对应本次下载的 Release 版本，且 `skill-version` 与远端最新说明书一致；不一致则停止并报告（Windows 为 `%USERPROFILE%\.kimi-code\skills\kimi-code-monitor\SKILL.md`）。
 4. 启用：新开会话或重启 Kimi Code 客户端后技能生效；之后严格按包内 `SKILL.md` 执行。
 
 ⚠️ 三个坑：
