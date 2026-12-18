@@ -473,6 +473,73 @@ test('宠物快照恢复：原本已安装时完整还原素材库与运行副�
   assert.equal(fs.readFileSync(path.join(runtime, 'active.webp'), 'utf8'), 'real-pet-asset-bytes');
 });
 
+test('宠物快照校验（评审 P1-1）：仅含素材的现存库面对空快照一律拒绝，适配器自产快照可补齐元数据并还原素材', (t) => {
+  const work = makeWork(t);
+  const home = path.join(work, 'home');
+  const { app, dist } = makeClient(path.join(work, 'client'));
+  installPanelFixture(dist);
+  const adapter = path.join(ROOT, 'components', 'pet', 'adapter.mjs');
+
+  const assetOnlyHome = path.join(home, 'kcm', 'pets');
+  fs.mkdirSync(path.join(assetOnlyHome, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(assetOnlyHome, 'assets', 'only-copy.webp'), 'only-copy-asset-bytes');
+
+  const hollowSnap = path.join(work, 'hollow-asset-only-snap');
+  fs.mkdirSync(path.join(hollowSnap, 'pets'), { recursive: true });
+  fs.writeFileSync(path.join(hollowSnap, 'snapshot.json'), JSON.stringify({
+    version: 1, component: 'pet', targets: { pets: true, runtime: false },
+  }));
+  runAdapterFailure(adapter, 'restore', { app, home, snapshot: hollowSnap });
+  assert.equal(fs.readFileSync(path.join(assetOnlyHome, 'assets', 'only-copy.webp'), 'utf8'), 'only-copy-asset-bytes', '空快照不得删除仅存素材');
+
+  const selfSnap = path.join(work, 'self-asset-only-snap');
+  runAdapter(adapter, 'snapshot', { app, home, snapshot: selfSnap });
+  assert.equal(fs.existsSync(path.join(assetOnlyHome, 'config.json')), false, '快照不得修改现存目录，仅补齐备份副本元数据');
+  fs.rmSync(path.join(assetOnlyHome, 'assets', 'only-copy.webp'));
+  runAdapter(adapter, 'restore', { app, home, snapshot: selfSnap });
+  assert.equal(fs.readFileSync(path.join(assetOnlyHome, 'assets', 'only-copy.webp'), 'utf8'), 'only-copy-asset-bytes', '适配器自产快照应保留并还原仅存素材');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(assetOnlyHome, 'config.json'), 'utf8')).enabled, false);
+});
+
+test('宠物快照恢复（评审 P1-2）：pets 与 runtime 独立按存在性恢复（false+true 与 true+false）', (t) => {
+  const work = makeWork(t);
+  const home = path.join(work, 'home');
+  const { app, dist } = makeClient(path.join(work, 'client'));
+  installPanelFixture(dist);
+  const adapter = path.join(ROOT, 'components', 'pet', 'adapter.mjs');
+
+  const runtime = makePetRuntime(dist);
+  const originalConfigJs = fs.readFileSync(path.join(runtime, 'config.js'), 'utf8');
+  const orphanRuntimeSnap = path.join(work, 'snap-pets-false-runtime-true');
+  runAdapter(adapter, 'snapshot', { app, home, snapshot: orphanRuntimeSnap });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(orphanRuntimeSnap, 'snapshot.json'), 'utf8')).targets, { pets: false, runtime: true });
+
+  const partialHome = path.join(home, 'kcm', 'pets');
+  fs.mkdirSync(path.join(partialHome, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(partialHome, 'config.json'), JSON.stringify({ enabled: true, activeId: 'pet-partial', scale: 100, revision: 1 }));
+  fs.writeFileSync(path.join(partialHome, 'pets.json'), '[]');
+  fs.writeFileSync(path.join(partialHome, 'assets', 'partial.webp'), 'partial');
+  fs.writeFileSync(path.join(runtime, 'active.webp'), 'corrupted-by-failed-install');
+  fs.rmSync(path.join(runtime, 'config.js'));
+
+  runAdapter(adapter, 'restore', { app, home, snapshot: orphanRuntimeSnap });
+  assert.ok(!fs.existsSync(partialHome), 'pets:false 时回滚必须删除失败安装创建的宠物库');
+  assert.equal(fs.readFileSync(path.join(runtime, 'active.webp'), 'utf8'), 'real-pet-asset-bytes', 'runtime:true 时回滚必须还原快照中的既有运行素材');
+  assert.equal(fs.readFileSync(path.join(runtime, 'config.js'), 'utf8'), originalConfigJs, 'runtime:true 时回滚必须还原既有运行配置');
+
+  const petHome = makePetLibrary(home);
+  fs.rmSync(runtime, { recursive: true, force: true });
+  const noRuntimeSnap = path.join(work, 'snap-pets-true-runtime-false');
+  runAdapter(adapter, 'snapshot', { app, home, snapshot: noRuntimeSnap });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(noRuntimeSnap, 'snapshot.json'), 'utf8')).targets, { pets: true, runtime: false });
+
+  fs.writeFileSync(path.join(petHome, 'config.json'), JSON.stringify({ enabled: false, activeId: '', scale: 110, revision: 42 }));
+  makePetRuntime(dist, { enabled: false });
+  runAdapter(adapter, 'restore', { app, home, snapshot: noRuntimeSnap });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(petHome, 'config.json'), 'utf8')).revision, 7);
+  assert.ok(!fs.existsSync(runtime), 'runtime:false 时回滚必须删除失败安装产生的运行副本');
+});
+
 test('kcmctl 宠物更新失败回滚：面板缺失导致发布失败时，素材库与配置完整恢复且保留原版本记录', (t) => {
   const work = makeWork(t);
   const home = path.join(work, 'home');

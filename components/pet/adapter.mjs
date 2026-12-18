@@ -75,6 +75,19 @@ function snapshot(app, directory) {
     fs.rmSync(destination, { recursive: true, force: true });
     if (existed) fs.cpSync(name === 'pets' ? home : runtime, destination, { recursive: true });
   }
+  if (targets.pets) {
+    const petsCopy = path.join(directory, 'pets');
+    const configFile = path.join(petsCopy, 'config.json');
+    const petsFile = path.join(petsCopy, 'pets.json');
+    let config = null;
+    let pets = null;
+    try { config = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { /* 备份副本补齐默认配置 */ }
+    try { pets = JSON.parse(fs.readFileSync(petsFile, 'utf8')); } catch { /* 备份副本补齐默认索引 */ }
+    if (!config || typeof config !== 'object' || Array.isArray(config) || typeof config.enabled !== 'boolean') {
+      fs.writeFileSync(configFile, `${JSON.stringify({ enabled: false, activeId: '', scale: 100, revision: 0 }, null, 2)}\n`);
+    }
+    if (!Array.isArray(pets)) fs.writeFileSync(petsFile, '[]\n');
+  }
   const temporary = path.join(directory, `.snapshot-${process.pid}.json`);
   fs.writeFileSync(temporary, `${JSON.stringify({ version: SNAPSHOT_VERSION, component: 'pet', targets }, null, 2)}\n`);
   fs.renameSync(temporary, path.join(directory, 'snapshot.json'));
@@ -108,12 +121,9 @@ function readSnapshot(directory) {
     if (!fs.existsSync(petsDir) || !fs.statSync(petsDir).isDirectory()) {
       throw new Error('无效快照：备份的宠物库目录缺失');
     }
-    const liveHasLibrary = ['config.json', 'pets.json'].some((name) => fs.existsSync(path.join(home, name)));
-    if (liveHasLibrary || fs.existsSync(path.join(petsDir, 'config.json')) || fs.existsSync(path.join(petsDir, 'pets.json'))) {
-      const config = readJsonStrict(path.join(petsDir, 'config.json'), 'pets/config.json');
-      readJsonStrict(path.join(petsDir, 'pets.json'), 'pets/pets.json', { array: true });
-      if (typeof config.enabled !== 'boolean') throw new Error('无效快照：pets/config.json 缺少有效开关');
-    }
+    const config = readJsonStrict(path.join(petsDir, 'config.json'), 'pets/config.json');
+    readJsonStrict(path.join(petsDir, 'pets.json'), 'pets/pets.json', { array: true });
+    if (typeof config.enabled !== 'boolean') throw new Error('无效快照：pets/config.json 缺少有效开关');
   }
   if (targets.runtime === true) {
     const runtime = path.join(directory, 'runtime');
@@ -144,13 +154,9 @@ async function restore(app, directory) {
   const meta = readSnapshot(directory);
   const runtime = runtimeDir(app);
   restorePath(path.join(directory, 'pets'), home, meta.targets.pets);
-  if (!meta.targets.pets) {
-    if (runtime) fs.rmSync(runtime, { recursive: true, force: true });
-    return;
-  }
   if (runtime && meta.targets.runtime !== null) {
     restorePath(path.join(directory, 'runtime'), runtime, meta.targets.runtime);
-  } else if (runtime) {
+  } else if (runtime && meta.targets.pets) {
     try {
       await managePet('repair', '', options(app));
     } catch (error) {
