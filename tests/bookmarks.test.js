@@ -11,6 +11,7 @@ import {
   isBookmarked,
   flattenBookmarks,
   markdownText,
+  applyBookmarkMutationResults,
   BOOKMARKS_STORAGE_KEY
 } from '../src/content/bookmarks.js';
 
@@ -48,6 +49,66 @@ test('会话标题清理：剥掉侧栏时间徽标，不误伤标题里的时�
   assert.equal(state.sessions.s2.title, '插件开发');
   // 时间词不在结尾时不剥
   assert.equal(state.sessions.s3.title, '读 3m 攻略');
+});
+
+test('增量应用：只合并本次操作结果，消毒 HTML 并忽略原型污染键', () => {
+  const previousDocument = globalThis.document;
+  globalThis.document = new JSDOM('<!DOCTYPE html><body></body>').window.document;
+  try {
+    const state = normalizeBookmarkStore({
+      sessions: {
+        old: { title: '旧会话', items: { o1: { title: '旧回复', createdAt: 1 } } },
+        keep: { title: '保留', items: { k1: { title: '保留回复', createdAt: 2 } } }
+      }
+    });
+    applyBookmarkMutationResults(state, [
+      {
+        type: 'upsert',
+        sessionId: 's1',
+        turnId: 't1',
+        sessionTitle: '会话一 5m',
+        item: { title: '新回复', question: '问', html: '<p>正文</p><script>alert(1)</script>', createdAt: 5 }
+      },
+      {
+        type: 'patch',
+        sessionId: 's1',
+        turnId: 't1',
+        updated: true,
+        html: '<p>补</p><img src="javascript:alert(1)">'
+      },
+      { type: 'patch', sessionId: 's1', turnId: 't1', updated: false, html: '<p>不该写入</p>' },
+      {
+        type: 'upsert',
+        sessionId: 's1',
+        turnId: 't2',
+        item: { title: '第二条', html: '<p>安全</p><script>x</script>', createdAt: 6 }
+      },
+      { type: 'remove', sessionId: 'old', turnId: 'o1' },
+      { type: 'upsert', sessionId: '__proto__', turnId: 't', item: { title: '污染', createdAt: 1 } }
+    ]);
+    assert.equal(state.sessions.s1.title, '会话一');
+    assert.equal(state.sessions.s1.items.t1.title, '新回复');
+    assert.equal(state.sessions.s1.items.t1.question, '问');
+    assert.match(state.sessions.s1.items.t1.html, /<p>补<\/p>/);
+    assert.doesNotMatch(state.sessions.s1.items.t1.html, /script|javascript:/i);
+    assert.equal(state.sessions.s1.items.t1.html.includes('不该写入'), false);
+    assert.match(state.sessions.s1.items.t2.html, /<p>安全<\/p>/);
+    assert.doesNotMatch(state.sessions.s1.items.t2.html, /script/i);
+    assert.equal(state.sessions.old, undefined);
+    assert.equal(state.sessions.keep.items.k1.title, '保留回复');
+    assert.equal(Object.hasOwn(state.sessions, '__proto__'), false);
+    assert.equal(Object.getPrototypeOf(state.sessions), Object.prototype);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
+test('收藏提交走增量结果并跳过自身写入触发的 storage 全量归一化', () => {
+  assert.match(source, /Array\.isArray\(response\.results\)/);
+  assert.match(source, /store = applyBookmarkMutationResults\(store, response\.results\)/);
+  assert.match(source, /if \(isOwnMutation\(newValue\)\) return;/);
+  assert.match(source, /rememberAppliedMutation\(response\.mutationId\)/);
 });
 
 test('侧栏标题抓取：只取会话行的 .t 标题元素，不抓 .ts 时间徽标', () => {

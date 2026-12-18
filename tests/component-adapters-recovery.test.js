@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { distDirOf } from '../src/client-app.mjs';
+import { zipDirectory } from '../scripts/lib/zip.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KCMCTL = path.join(ROOT, 'skill/scripts/kcmctl.mjs');
@@ -153,11 +154,6 @@ async function makePackagedDir(root, id) {
     });
   }
   return dir;
-}
-
-function zipDirectory(source, destination) {
-  fs.mkdirSync(path.dirname(destination), { recursive: true });
-  execFileSync('zip', ['-rq', '-X', destination, '.'], { cwd: source });
 }
 
 function writeRegistry(root, id, version, zip) {

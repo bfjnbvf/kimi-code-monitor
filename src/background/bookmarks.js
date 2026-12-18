@@ -18,29 +18,42 @@ function cleanItem(item) {
 }
 
 // 所有标签页都通过 service worker 的同一存储锁按项更新，避免整库快照互相覆盖。
+// 返回逐条操作结果（增量），不把整库回传内容脚本；mutationId 用于内容脚本识别自身写入
+// 触发的 storage.onChanged，避免重复整库归一化。
 export async function mutateBookmarks(payload) {
   const operations = payload?.operations;
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > MAX_OPERATIONS) {
     throw new Error('收藏操作数量不合法');
   }
+  let results = [];
   const store = await updateStorage(BOOKMARKS_STORAGE_KEY, async (raw) => {
     const next = raw && typeof raw === 'object' ? structuredClone(raw) : { sessions: {} };
     if (!next.sessions || typeof next.sessions !== 'object' || Array.isArray(next.sessions)) {
       next.sessions = {};
     }
+    const mutationId = (Number.isInteger(next.mutationId) ? next.mutationId : 0) + 1;
+    next.mutationId = mutationId;
+    const operationResults = [];
     for (const operation of operations) {
       const { sessionId, turnId } = operation || {};
       if (!validId(sessionId) || !validId(turnId)) throw new Error('收藏标识不合法');
       if (operation.type === 'remove') {
         const entry = next.sessions[sessionId];
-        if (!entry || typeof entry !== 'object') continue;
-        if (entry.items && typeof entry.items === 'object') delete entry.items[turnId];
-        if (!entry.items || Object.keys(entry.items).length === 0) delete next.sessions[sessionId];
+        if (entry && typeof entry === 'object') {
+          if (entry.items && typeof entry.items === 'object') delete entry.items[turnId];
+          if (!entry.items || Object.keys(entry.items).length === 0) delete next.sessions[sessionId];
+        }
+        operationResults.push({ type: 'remove', sessionId, turnId });
         continue;
       }
       if (operation.type === 'patch') {
         const item = next.sessions[sessionId]?.items?.[turnId];
-        if (item && typeof operation.html === 'string') item.html = operation.html.slice(0, 150_001);
+        if (item && typeof operation.html === 'string') {
+          item.html = operation.html.slice(0, 150_001);
+          operationResults.push({ type: 'patch', sessionId, turnId, updated: true, html: item.html });
+        } else {
+          operationResults.push({ type: 'patch', sessionId, turnId, updated: false });
+        }
         continue;
       }
       if (operation.type !== 'upsert') throw new Error('收藏操作类型不合法');
@@ -53,8 +66,16 @@ export async function mutateBookmarks(payload) {
       }
       entry.items[turnId] = cleanItem(operation.item);
       next.sessions[sessionId] = entry;
+      operationResults.push({
+        type: 'upsert',
+        sessionId,
+        turnId,
+        sessionTitle: entry.title,
+        item: entry.items[turnId]
+      });
     }
+    results = operationResults;
     return next;
   });
-  return { ok: true, store };
+  return { ok: true, mutationId: store.mutationId, results };
 }

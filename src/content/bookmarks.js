@@ -77,6 +77,9 @@ let deps = {
 
 // 内存镜像：{ sessions: { [sessionId]: { title, items: { [turnId]: { title, createdAt } } } } }
 let store = { sessions: {} };
+// 本标签页已通过增量响应落到本地镜像的 mutationId，用于跳过自身写入触发的全量归一化
+const APPLIED_MUTATION_LIMIT = 50;
+const appliedMutationIds = [];
 let observer = null;
 let pageOpen = false;
 let jumpTimer = null;
@@ -120,6 +123,64 @@ export function normalizeBookmarkStore(raw) {
   return { sessions };
 }
 
+function validBookmarkId(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 200 &&
+    !['__proto__', 'prototype', 'constructor'].includes(value);
+}
+
+// 把后台逐条操作结果增量合并进内存镜像：只处理本次改动的条目，避免整库重建
+export function applyBookmarkMutationResults(state, results) {
+  const target = state && typeof state === 'object' && state.sessions && typeof state.sessions === 'object'
+    ? state
+    : { sessions: {} };
+  if (!Array.isArray(results)) return target;
+  for (const result of results) {
+    if (!result || typeof result !== 'object') continue;
+    const { sessionId, turnId } = result;
+    if (!validBookmarkId(sessionId) || !validBookmarkId(turnId)) continue;
+    if (result.type === 'remove') {
+      const entry = target.sessions[sessionId];
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.items && typeof entry.items === 'object') delete entry.items[turnId];
+      if (!entry.items || Object.keys(entry.items).length === 0) delete target.sessions[sessionId];
+      continue;
+    }
+    if (result.type === 'patch') {
+      if (!result.updated) continue;
+      const item = target.sessions[sessionId]?.items?.[turnId];
+      if (item && typeof result.html === 'string') item.html = sanitizeStoredHtml(result.html);
+      continue;
+    }
+    if (result.type !== 'upsert' || !result.item || typeof result.item !== 'object') continue;
+    const entry = target.sessions[sessionId] && typeof target.sessions[sessionId] === 'object'
+      ? target.sessions[sessionId]
+      : { title: '', items: {} };
+    if (!entry.items || typeof entry.items !== 'object' || Array.isArray(entry.items)) entry.items = {};
+    if (!entry.title && typeof result.sessionTitle === 'string') {
+      entry.title = cleanSessionTitle(result.sessionTitle);
+    }
+    entry.items[turnId] = {
+      title: typeof result.item.title === 'string' ? result.item.title : '',
+      question: typeof result.item.question === 'string' ? result.item.question : '',
+      html: typeof result.item.html === 'string' ? sanitizeStoredHtml(result.item.html) : '',
+      createdAt: Number.isFinite(result.item.createdAt) ? result.item.createdAt : 0
+    };
+    target.sessions[sessionId] = entry;
+  }
+  return target;
+}
+
+function rememberAppliedMutation(mutationId) {
+  if (!Number.isInteger(mutationId) || appliedMutationIds.includes(mutationId)) return;
+  appliedMutationIds.push(mutationId);
+  if (appliedMutationIds.length > APPLIED_MUTATION_LIMIT) appliedMutationIds.shift();
+}
+
+function isOwnMutation(rawStore) {
+  const mutationId = rawStore?.mutationId;
+  return Number.isInteger(mutationId) && appliedMutationIds.includes(mutationId);
+}
+
 // 收藏标题：压缩空白后截断（与目录 le() 同款思路，纯文本场景）
 export function truncateTitle(text, limit = 60) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
@@ -159,7 +220,13 @@ async function commitBookmarks(operations) {
     payload: { operations }
   });
   if (!response?.ok) throw new Error(response?.error || t('收藏保存失败'));
-  store = normalizeBookmarkStore(response.store);
+  if (Array.isArray(response.results)) {
+    store = applyBookmarkMutationResults(store, response.results);
+    rememberAppliedMutation(response.mutationId);
+  } else {
+    // 兼容旧后台仍回传整库的响应形态
+    store = normalizeBookmarkStore(response.store);
+  }
   syncAll();
 }
 
@@ -999,7 +1066,10 @@ export function refreshBookmarksLocale() {
 
 export function handleBookmarksStorageChanged(changes) {
   if (!allowSensitiveLocalData() || !changes[BOOKMARKS_STORAGE_KEY]) return;
-  store = normalizeBookmarkStore(changes[BOOKMARKS_STORAGE_KEY].newValue);
+  const newValue = changes[BOOKMARKS_STORAGE_KEY].newValue;
+  // 自身提交写入已通过增量结果更新本地镜像，跳过这次 storage 事件的整库归一化
+  if (isOwnMutation(newValue)) return;
+  store = normalizeBookmarkStore(newValue);
   syncAll();
 }
 

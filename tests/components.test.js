@@ -19,6 +19,7 @@ import {
   writeInstalled,
 } from '../src/component-registry.mjs';
 import { fetchBytes, installOrUpdate, runAdapter } from '../skill/scripts/kcmctl.mjs';
+import { zipDirectory } from '../scripts/lib/zip.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KCMCTL = path.join(ROOT, 'skill/scripts/kcmctl.mjs');
@@ -71,9 +72,21 @@ function writeRegistry(root, entries) {
   return file;
 }
 
-function zipDirectory(source, destination) {
-  fs.mkdirSync(path.dirname(destination), { recursive: true });
-  execFileSync('zip', ['-rq', '-X', destination, '.'], { cwd: source });
+// 生成故意携带反斜杠路径的 ZIP：纯 Node 打包器会在写入时拒绝非法条目名，
+// 这里复用合法条目名再原位改写 local header 与 central directory 中的名称字节，
+// 以继续验证解包侧对恶意路径的独立防护。
+function rewriteZipEntryName(zipFile, from, to) {
+  assert.equal(Buffer.byteLength(from), Buffer.byteLength(to));
+  const buffer = fs.readFileSync(zipFile);
+  const source = Buffer.from(from, 'utf8');
+  const target = Buffer.from(to, 'utf8');
+  let count = 0;
+  for (let index = buffer.indexOf(source); index !== -1; index = buffer.indexOf(source, index + 1)) {
+    target.copy(buffer, index);
+    count += 1;
+  }
+  assert.equal(count, 2, 'ZIP local header 与 central directory 应各含一次条目名');
+  fs.writeFileSync(zipFile, buffer);
 }
 
 function makeApp(root, panelVersion = PANEL_MANIFEST.version) {
@@ -849,12 +862,13 @@ test('组件包缺清单、危险路径或越界适配器入口时拒绝', async
     await assert.rejects(extractPackage(fs.readFileSync(entryZip), path.join(root, 'out-entry')), /入口路径无效/);
 
     const evilDir = path.join(root, 'evil');
-    fs.mkdirSync(evilDir, { recursive: true });
+    fs.mkdirSync(path.join(evilDir, 'xx'), { recursive: true });
     fs.writeFileSync(path.join(evilDir, 'component.json'), JSON.stringify({ id: 'demo', version: '1.0.0', adapter: { runtime: 'node', entry: 'adapter.mjs' } }));
     fs.writeFileSync(path.join(evilDir, 'adapter.mjs'), 'console.log("{}")');
-    fs.writeFileSync(path.join(evilDir, '..\\escape.txt'), 'escape');
+    fs.writeFileSync(path.join(evilDir, 'xx', 'escape.txt'), 'escape');
     const evilZip = path.join(root, 'evil.zip');
     zipDirectory(evilDir, evilZip);
+    rewriteZipEntryName(evilZip, 'xx/escape.txt', '..\\escape.txt');
     await assert.rejects(extractPackage(fs.readFileSync(evilZip), path.join(root, 'out-evil')), /不合法|不合法|路径/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

@@ -55,10 +55,32 @@ test('收藏批量删除与 HTML 回填保留其他会话数据', async () => {
       { type: 'remove', sessionId: 's1', turnId: 't2' }
     ]
   });
-  assert.equal(response.store.sessions.s1.items.t1.html, '<p>渲染</p>');
-  assert.equal(response.store.sessions.s1.items.t2, undefined);
-  assert.equal(response.store.sessions.s2.items.t3.title, 'C');
-  assert.equal(data['kimi-statusbar.bookmarks'].sessions.s2.items.t3.title, 'C');
+  assert.deepEqual(response.results, [
+    { type: 'patch', sessionId: 's1', turnId: 't1', updated: true, html: '<p>渲染</p>' },
+    { type: 'remove', sessionId: 's1', turnId: 't2' }
+  ]);
+  assert.equal(response.store, undefined);
+  assert.equal(Number.isInteger(response.mutationId), true);
+  const stored = data['kimi-statusbar.bookmarks'];
+  assert.equal(stored.mutationId, response.mutationId);
+  assert.equal(stored.sessions.s1.items.t1.html, '<p>渲染</p>');
+  assert.equal(stored.sessions.s1.items.t2, undefined);
+  assert.equal(stored.sessions.s2.items.t3.title, 'C');
+});
+
+test('收藏增量响应只返回本次操作结果并递增 mutationId', async () => {
+  const data = installStorage();
+  const first = await mutateBookmarks({ operations: [upsert('s1', 't1', '回复一')] });
+  assert.equal(first.ok, true);
+  assert.equal(first.store, undefined);
+  assert.equal(first.results.length, 1);
+  assert.equal(first.results[0].type, 'upsert');
+  assert.equal(first.results[0].sessionTitle, '会话 s1');
+  assert.equal(first.results[0].item.title, '回复一');
+  const second = await mutateBookmarks({ operations: [{ type: 'remove', sessionId: 's1', turnId: 't1' }] });
+  assert.equal(second.mutationId, first.mutationId + 1);
+  assert.deepEqual(second.results, [{ type: 'remove', sessionId: 's1', turnId: 't1' }]);
+  assert.equal(data['kimi-statusbar.bookmarks'].sessions.s1, undefined);
 });
 
 test('收藏存储失败向调用方报错，不伪装成功', async () => {
