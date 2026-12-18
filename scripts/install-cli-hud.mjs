@@ -115,7 +115,40 @@ export function probe(command, timeoutMs = 300) {
   });
 }
 
-export async function install({ home, kimi = 'kimi', width = 120, uninstall = false, modules = '', order = '' }) {
+export function kimiVersionCommand(kimi, { platform = process.platform, env = process.env, exists = fs.existsSync } = {}) {
+  if (platform !== 'win32') return { file: kimi, args: ['--version'] };
+  const target = String(kimi || '').trim().replace(/^"(.*)"$/, '$1');
+  const extension = path.win32.extname(target).toLowerCase();
+  // Windows 上 Node 无法直接 spawn .cmd/.bat（ENOENT / EINVAL）；经 ComSpec 调用并保留含空格路径的引号。
+  // Node cannot spawn .cmd/.bat directly on Windows (ENOENT / EINVAL); route via ComSpec with verbatim quoting.
+  const wrapBatch = (script) => {
+    if (script.includes('"')) throw new Error('Invalid double quote in --kimi path');
+    const commandLine = `"${script}" --version`;
+    return {
+      file: env.ComSpec || 'cmd.exe',
+      args: ['/d', '/s', '/c', `"${commandLine}"`],
+      options: { windowsVerbatimArguments: true },
+    };
+  };
+  if (extension === '.exe' || extension === '.com') return { file: target, args: ['--version'] };
+  if (extension === '.cmd' || extension === '.bat') return wrapBatch(target);
+  if (extension === '.ps1') throw new Error('PowerShell .ps1 shims cannot be executed directly; pass kimi.cmd or kimi.exe (or omit --kimi).');
+  if (target && !extension) {
+    const directories = /[/\\]/.test(target)
+      ? ['']
+      : String(env.PATH || '').split(';').map(entry => entry.trim().replace(/^"|"$/g, '')).filter(Boolean);
+    for (const directory of directories) {
+      for (const suffix of ['.exe', '.com', '.cmd', '.bat']) {
+        const resolved = directory ? path.win32.join(directory, `${target}${suffix}`) : `${target}${suffix}`;
+        if (!exists(resolved)) continue;
+        return /\.(?:cmd|bat)$/i.test(resolved) ? wrapBatch(resolved) : { file: resolved, args: ['--version'] };
+      }
+    }
+  }
+  return { file: kimi, args: ['--version'] };
+}
+
+export async function install({ home, kimi = 'kimi', width = 120, uninstall = false, modules = '', order = '', platform = process.platform, env = process.env, exists = fs.existsSync }) {
   const root = path.resolve(home);
   const config = path.join(root, 'tui.toml');
   const installRoot = path.join(root, 'hud', 'kimi-code-monitor');
@@ -132,7 +165,10 @@ export async function install({ home, kimi = 'kimi', width = 120, uninstall = fa
     return { uninstalled: true, config, retainedFiles: installRoot };
   }
   if (Number(process.versions.node.split('.')[0]) < 20) throw new Error('Node.js 20+ required.');
-  const version = execFileSync(kimi, ['--version'], { encoding: 'utf8', timeout: 30000, windowsHide: true }).trim();
+  const launcher = kimiVersionCommand(kimi, { platform, env, exists });
+  const version = execFileSync(launcher.file, launcher.args, {
+    encoding: 'utf8', timeout: 30000, windowsHide: true, ...launcher.options,
+  }).trim();
   if (!compatibleVersion(version)) throw new Error(`Kimi Code >= 2.2.0 stable required; found ${version}`);
   if (previous?.uninstalled) previous = null;
   // Validate prior ownership before allocating a new release or touching config.

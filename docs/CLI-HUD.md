@@ -8,7 +8,7 @@
 
 ## 安装（Release zip）
 
-从 Releases 下载 `kimi-code-monitor-cli-v3.6.0.zip`，解压后：
+从 Releases 下载 `kimi-code-monitor-cli-v3.9.0.zip` 与同 Release 的 `SHA256SUMS`，核对清单中该 zip 对应行的 SHA-256（macOS：`shasum -a 256 kimi-code-monitor-cli-v3.9.0.zip`；Windows：`Get-FileHash .\kimi-code-monitor-cli-v3.9.0.zip -Algorithm SHA256`），解压后：
 
 ```bash
 node scripts/install-cli-hud.mjs --width 120
@@ -29,7 +29,7 @@ kimi
 
 在 Kimi 中执行 `/reload-tui` 即可生效，也可以退出后重新启动。安装器备份 `~/.kimi-code/tui.toml`，只更新 `[status_line].command`，将运行文件放入 `~/.kimi-code/hud/kimi-code-monitor/releases/`；更新保留旧版文件和最初的状态栏设置。
 
-可选参数：`--home DIR`、`--kimi EXE`、`--width 80`。`--home` 应与启动 Kimi 时的 `KIMI_CODE_HOME` 一致。宽度是配置上限；运行时从所属终端读取当前列数（Windows 使用 `CONOUT$`，其他系统使用 `/dev/tty`），预留 Kimi 两侧边距。窗口缩小时缩短彩条、减少间距并收起放不下的次要信息；无法读取所属终端时使用配置宽度。
+可选参数：`--home DIR`、`--kimi CMD`、`--width 80`。`--home` 应与启动 Kimi 时的 `KIMI_CODE_HOME` 一致。Windows 上默认的 `kimi` 会按顺序在 `PATH` 中查找 `kimi.exe`、`kimi.com`、`kimi.cmd`、`kimi.bat`（npm 全局安装通常只生成 `kimi.cmd`）；找到 `.exe` / `.com` 时直接执行，找到 `.cmd` / `.bat`（或用 `--kimi` 显式指定批处理路径）时经 `ComSpec`（默认 `cmd.exe`）以 `/d /s /c` 调用，并对含空格、中文或 `&` 等字符的路径保留双引号，避免 Node 直接执行批处理报 `ENOENT` / `EINVAL`。宽度是配置上限；运行时从所属终端读取当前列数（Windows 使用 `CONOUT$`，其他系统使用 `/dev/tty`），预留 Kimi 两侧边距。窗口缩小时缩短彩条、减少间距并收起放不下的次要信息；无法读取所属终端时使用配置宽度。
 
 恢复原状态栏，保留安装文件及备份：
 
@@ -109,6 +109,11 @@ node scripts/verify-cli-hud.mjs --installed
 - 当前 Node 实现新增测试覆盖任务跨轮保留、日志截尾、无主日志、状态结束、前台任务排除、子代理任务、会话隔离、旧路径去重、损坏/超大快照、事件回退以及布局与前台状态优先级。
 - Windows HUD 专项测试共 31 项：29 通过、1 失败、1 跳过。失败为已有的 eval 入口额度 worker 启动测试；在未修改的上游 `d65627a` 构建中同样复现。lint 通过；Node 构建读取本机真实会话的 300ms 检查 10/10 通过，耗时 225–286ms。
 - 先前的 Python 实现已安装到本机 Kimi 2.4.1 并由用户验收：在真实交互式伪终端中启动 60 秒 shell 任务，`Ctrl+B` 转入后台后显示 `后台 1`，主回复结束后计数仍保留；任务约 61 秒后以退出码 0 完成，计数自动消失。该验证不替代当前 Node 实现的原生终端验收；本次适配未替换用户已验收的本机安装。
+
+2026-12-18 跨平台安装核对（v3.9.0，关联 #36）：
+
+- **已在 macOS 验证**：文档资产版本与 `manifest.json`、`skill/MAINTENANCE.md` 对齐；在临时目录与临时 `HOME` 中完成真实安装、300ms 内探针、渲染与卸载还原；Windows 启动器分支用临时目录中的模拟 `ComSpec` 与带空格/中文路径的 `kimi.cmd` 验证了 `PATH` 解析、`.exe` 优先、`/d /s /c` 参数原样传递、版本读取与安装/卸载全流程。
+- **尚未在真实 Windows 验证**：本次未在真实 Windows 机器上运行 npm 全局 `kimi.cmd` 完成安装与原生终端探针；Windows 行为依据 Node 在 Windows 上不能直接 spawn `.cmd`/`.bat`（`ENOENT` / `EINVAL`）的规则及 macOS 模拟调用链，不宣称已完成真实 Windows 验收。
 
 ## 来源
 
