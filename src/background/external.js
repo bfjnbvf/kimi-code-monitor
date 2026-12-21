@@ -124,18 +124,18 @@ export async function addExternalAccount(payload) {
     keyTail: key.slice(-4),
     keyEnc: await encryptSecret(key)
   };
-  return withStorageLock(EXTERNAL_ACCOUNTS_STORAGE_KEY, async () => {
+  await withStorageLock(EXTERNAL_ACCOUNTS_STORAGE_KEY, async () => {
     const stored = await chrome.storage.local.get(EXTERNAL_ACCOUNTS_STORAGE_KEY);
     const accounts = Array.isArray(stored[EXTERNAL_ACCOUNTS_STORAGE_KEY])
       ? [...stored[EXTERNAL_ACCOUNTS_STORAGE_KEY]]
       : [];
     accounts.push(account);
     await chrome.storage.local.set({ [EXTERNAL_ACCOUNTS_STORAGE_KEY]: accounts });
-    // 保存后立即试拉一次，让 popup 能即时反馈 key 是否有效
-    const result = await fetchExternalAccount(account, null);
-    externalProviderCache.set(account.id, cacheEntry(result, null));
-    return { ok: true, provider: result };
   });
+  // 网络探测放在存储锁外，避免慢请求阻塞其他外部账户操作
+  const result = await fetchExternalAccount(account, null);
+  externalProviderCache.set(account.id, cacheEntry(result, null));
+  return { ok: true, provider: result };
 }
 
 export async function removeExternalAccount(payload) {

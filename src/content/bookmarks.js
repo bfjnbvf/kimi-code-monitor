@@ -83,6 +83,7 @@ const appliedMutationIds = [];
 let observer = null;
 let pageOpen = false;
 let jumpTimer = null;
+let initialJumpTimer = null;
 // 收藏页视图状态
 let viewMode = 'list';
 let groupBySession = false;
@@ -989,6 +990,7 @@ function waitSessionThenScroll(sessionId, turnId, attempt) {
 
 // 整页导航后的续跳：等路由与锚点就绪
 function resumePendingJump() {
+  if (deps.isDisposed()) return;
   let pending = null;
   try {
     pending = JSON.parse(sessionStorage.getItem(PENDING_JUMP_KEY) || 'null');
@@ -1044,7 +1046,11 @@ export async function initBookmarks(nextDeps) {
   document.addEventListener('click', onDocumentClick, true);
   window.addEventListener('resize', onWindowResize);
   // 整页导航（跨会话收藏跳转）后的续跳
-  setTimeout(resumePendingJump, 800);
+  if (initialJumpTimer) clearTimeout(initialJumpTimer);
+  initialJumpTimer = setTimeout(() => {
+    initialJumpTimer = null;
+    resumePendingJump();
+  }, 800);
 }
 
 // 会话切换后重绘星标（content.js 路由轮询调用）
@@ -1075,6 +1081,8 @@ export function handleBookmarksStorageChanged(changes) {
 
 export function disposeBookmarks() {
   clearJump();
+  if (initialJumpTimer) clearTimeout(initialJumpTimer);
+  initialJumpTimer = null;
   closeDetail();
   hideTip();
   if (observer) observer.disconnect();

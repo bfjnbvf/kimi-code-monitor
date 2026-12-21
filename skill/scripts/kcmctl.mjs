@@ -12,12 +12,14 @@ import {
   getComponent,
   installedPath,
   isSafeRelativePath,
+  componentPayloadPath,
   packageUrl,
   parseRegistry,
   readInstalled,
   sha256,
   writeInstalled,
 } from '../../src/component-registry.mjs';
+import { findClientApp, distDirOf, readPanelVersion } from '../../src/client-app.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(SCRIPT_DIR, '..');
@@ -25,6 +27,9 @@ const REPO_ROOT = path.resolve(SKILL_ROOT, '..');
 const REGISTRY_URL = 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json';
 const DEFAULT_ADAPTER_TIMEOUT_MS = 120_000;
 const FETCH_TIMEOUT_MS = 30_000;
+// 一次性兼容代码：旧版（没有 installed.json）宠物没有组件版本号，迁移时先记为 1.0.0。
+// 后续版本删除旧版迁移逻辑时一并删除。
+const LEGACY_PET_VERSION = '1.0.0';
 
 function homeDir() {
   return process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code');
@@ -160,21 +165,13 @@ function cachedAdapterForVersion(id, version) {
   }
 }
 
-function bootstrapAdapterDir(id) {
-  const bundled = path.join(SKILL_ROOT, 'adapters', id);
-  if (hasAdapterFiles(bundled)) return bundled;
-  const source = path.join(REPO_ROOT, 'components', id);
-  if (hasAdapterFiles(source)) return source;
-  return '';
-}
-
 export function resolveAdapterDir(id, version = '') {
   assertValidComponentId(id);
   if (process.env.KCM_COMPONENTS_SRC) {
     const development = path.join(process.env.KCM_COMPONENTS_SRC, id);
     if (hasAdapterFiles(development)) return development;
   }
-  return cachedAdapterForVersion(id, version) || bootstrapAdapterDir(id);
+  return cachedAdapterForVersion(id, version);
 }
 
 function adapterTimeout() {
@@ -182,21 +179,46 @@ function adapterTimeout() {
   return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_ADAPTER_TIMEOUT_MS;
 }
 
+export function resolvePythonRuntime({ platform = process.platform, env = process.env, probe } = {}) {
+  const check = probe || ((executable, prefix) => {
+    execFileSync(executable, [...prefix, '-c', 'import sys; assert sys.version_info >= (3, 9)'], {
+      stdio: 'ignore', timeout: 5_000, windowsHide: true,
+    });
+  });
+  if (env.KCM_PYTHON) {
+    check(env.KCM_PYTHON, []);
+    return { executable: env.KCM_PYTHON, prefix: [] };
+  }
+  const candidates = platform === 'win32'
+    ? [['python3', []], ['python', []], ['py', ['-3']]]
+    : [['python3', []]];
+  for (const [executable, prefix] of candidates) {
+    try {
+      check(executable, prefix);
+      return { executable, prefix };
+    } catch {
+      // 尝试下一个系统 Python 入口
+    }
+  }
+  throw new Error('Python 组件需要 Python 3.9+（含 SQLite FTS5 trigram）；请安装后重试，或用 KCM_PYTHON 指定解释器');
+}
+
 export function runAdapter(id, action, { app = '', snapshot = '', dir = '', version = '', home = '' } = {}) {
   assertValidComponentId(id);
   const directory = dir ? path.resolve(dir) : resolveAdapterDir(id, version);
-  if (!directory || !fs.existsSync(directory)) throw new Error(`组件 ${id} 缺少适配器`);
+  if (!directory || !fs.existsSync(directory)) throw new Error(`组件 ${id} 缺少适配器缓存，请更新或修复`);
   const manifest = adapterManifest(directory);
   const runtime = manifest.adapter?.runtime || 'node';
   const entry = manifest.adapter?.entry || (runtime === 'python' ? 'adapter.py' : 'adapter.mjs');
   if (entry.startsWith('builtin:')) throw new Error(`组件 ${id} 是内置组件，无需调用外部适配器`);
   if (!isSafeRelativePath(entry)) throw new Error(`组件 ${id} 适配器入口路径无效：${entry}`);
   if (runtime !== 'node' && runtime !== 'python') throw new Error(`组件 ${id} 适配器运行时不支持：${runtime}`);
-  const executable = runtime === 'python' ? (process.env.KCM_PYTHON || 'python3') : process.execPath;
+  const python = runtime === 'python' ? resolvePythonRuntime() : null;
+  const executable = python ? python.executable : process.execPath;
   const script = path.resolve(directory, entry);
   if (!isInsideDirectory(directory, script)) throw new Error(`组件 ${id} 适配器入口越界：${entry}`);
   if (!fs.existsSync(script)) throw new Error(`组件 ${id} 缺少适配器：${script}`);
-  const args = [script, action];
+  const args = [...(python?.prefix || []), script, action];
   if (app) args.push('--app', app);
   if (snapshot) args.push('--snapshot', snapshot);
   const output = execFileSync(executable, args, {
@@ -223,37 +245,93 @@ function inspect(id, app = '', dir = '', version = '') {
 }
 
 function localSkillVersion() {
-  const text = fs.readFileSync(path.join(SKILL_ROOT, 'MAINTENANCE.md'), 'utf8');
-  return text.match(/^skill-version:\s*(.+)$/m)?.[1].trim() || '0';
+  for (const file of [path.join(SKILL_ROOT, 'component.json'), path.join(REPO_ROOT, 'components', 'skill', 'component.json')]) {
+    try {
+      const version = JSON.parse(fs.readFileSync(file, 'utf8')).version;
+      if (/^\d+(?:\.\d+)*$/.test(version || '')) return version;
+    } catch {
+      // 继续尝试下一个位置
+    }
+  }
+  return '0';
 }
 
-function adapterManifestVersion(id) {
-  const dir = resolveAdapterDir(id);
-  if (!dir) return '';
+// 一次性兼容代码：识别旧版（v3.8.x，无 installed.json）已开启或已下载的宠物长期库与运行文件。
+// 仅用于把旧版宠物状态纳入组件管理，后续版本删除旧版迁移逻辑时一并删除。
+function detectLegacyPet(home, dist) {
+  const root = home || homeDir();
+  const petsDir = path.join(root, 'kcm', 'pets');
+  const hasConfig = fs.existsSync(path.join(petsDir, 'config.json'));
+  const hasPets = fs.existsSync(path.join(petsDir, 'pets.json'));
+  let hasAssets = false;
   try {
-    const version = adapterManifest(dir).version;
-    return /^\d+(?:\.\d+)*$/.test(version || '') ? version : '';
+    hasAssets = fs.existsSync(path.join(petsDir, 'assets')) && fs.readdirSync(path.join(petsDir, 'assets')).length > 0;
   } catch {
-    return '';
+    hasAssets = false;
   }
+  const runtimeDir = path.join(dist, 'kcm', 'pet');
+  const hasRuntimeAsset = fs.existsSync(path.join(runtimeDir, 'active.webp'));
+  if (!hasConfig && !hasPets && !hasAssets && !hasRuntimeAsset) return null;
+  let enabled = false;
+  if (hasConfig) {
+    try {
+      const config = JSON.parse(fs.readFileSync(path.join(petsDir, 'config.json'), 'utf8'));
+      if (typeof config?.enabled === 'boolean') enabled = config.enabled;
+    } catch {
+      enabled = false;
+    }
+  } else {
+    try {
+      const runtime = fs.readFileSync(path.join(runtimeDir, 'config.js'), 'utf8');
+      if (/["']?enabled["']?\s*:\s*true/.test(runtime)) enabled = true;
+    } catch {
+      enabled = false;
+    }
+  }
+  return { version: LEGACY_PET_VERSION, enabled };
+}
+
+// 一次性兼容代码：首次生成 installed.json 时迁移旧版已安装的面板与宠物状态，避免重新下载和丢失开关/素材。
+// 旧版用户完成迁移后，本段迁移逻辑计划在后续版本删除。
+function migrateV1Installed(file, home) {
+  const legacy = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!legacy.components || typeof legacy.components !== 'object' || Array.isArray(legacy.components)) {
+    throw new Error('旧版 installed.json 格式无效');
+  }
+  const installed = { schemaVersion: 2, components: {} };
+  for (const [id, record] of Object.entries(legacy.components || {})) {
+    assertValidComponentId(id);
+    if (!record || typeof record !== 'object' || typeof record.enabled !== 'boolean') {
+      throw new Error(`旧版组件记录无效：${id}`);
+    }
+    setOwn(installed.components, id, { version: record.version, status: record.enabled ? 'enabled' : 'disabled' });
+  }
+  const backup = `${file}.bak-v1`;
+  if (!fs.existsSync(backup)) fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
+  writeInstalled(installed, home);
+  return installed;
 }
 
 export function migrateInstalled(home = '', app = '') {
   const file = installedPath(home);
-  if (fs.existsSync(file)) return readInstalled(home);
-  const installed = { schemaVersion: 1, components: { skill: { version: localSkillVersion(), enabled: true } } };
-  const panel = inspect('panel', app).actual;
-  if (panel.installed && /^\d+(?:\.\d+)*$/.test(panel.version || '')) {
-    setOwn(installed.components, 'panel', { version: panel.version, enabled: panel.enabled === true });
+  if (fs.existsSync(file)) {
+    const current = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return current.schemaVersion === 1 ? migrateV1Installed(file, home) : readInstalled(home);
   }
-  const pet = inspect('pet', app).actual;
-  const petVersion = adapterManifestVersion('pet');
-  if (pet.installed && petVersion) {
-    setOwn(installed.components, 'pet', { version: petVersion, enabled: pet.enabled === true });
-  }
-  const preview = inspect('preview', app).actual;
-  if (preview.installed && /^\d+(?:\.\d+)*$/.test(preview.version || '')) {
-    setOwn(installed.components, 'preview', { version: preview.version, enabled: preview.enabled === true });
+  const installed = { schemaVersion: 2, components: { skill: { version: localSkillVersion(), status: 'enabled' } } };
+  const root = findClientApp({ app });
+  if (root) {
+    const dist = distDirOf(root);
+    const panelDir = path.join(dist, 'kcm');
+    if (fs.existsSync(path.join(panelDir, 'loader.js')) || fs.existsSync(path.join(panelDir, 'VERSION'))) {
+      const panelInfo = readPanelVersion(root);
+      const version = panelInfo.status === 'installed' ? panelInfo.version : '0.0.0';
+      const index = path.join(dist, 'index.html');
+      const html = fs.existsSync(index) ? fs.readFileSync(index, 'utf8') : '';
+      setOwn(installed.components, 'panel', { version, status: html.includes('/kcm/loader.js') ? 'enabled' : 'disabled' });
+      const pet = detectLegacyPet(home, dist);
+      if (pet) setOwn(installed.components, 'pet', { version: pet.version, status: pet.enabled ? 'enabled' : 'disabled' });
+    }
   }
   if (!process.env.KCM_NO_MIGRATE) writeInstalled(installed, home);
   return installed;
@@ -263,9 +341,9 @@ async function downloadPackage(registry, id) {
   const component = getComponent(registry.components, id);
   if (!component) throw new Error(`注册表中不存在组件：${id}`);
   if (process.env.KCM_PACKAGE_ROOT) {
-    if (!isSafeRelativePath(component.payload, { zip: true })) throw new Error(`${id} payload 必须是安全的 ZIP 路径`);
+    const relative = componentPayloadPath(component.url);
     const root = path.resolve(process.env.KCM_PACKAGE_ROOT);
-    const file = path.resolve(root, component.payload);
+    const file = path.resolve(root, relative);
     if (!isInsideDirectory(root, file)) throw new Error(`${id} 组件包路径越界`);
     return fs.readFileSync(file);
   }
@@ -299,66 +377,147 @@ function installSkill(staging, fsImpl = fs) {
   }
 }
 
-export async function installOrUpdate(id, app, { fsImpl = fs } = {}) {
+function installedRecord(installed, id) {
+  const record = getComponent(installed.components, id);
+  return record && record.status !== 'declined' ? record : null;
+}
+
+function assertRequirements(id, remote, installed) {
+  for (const dependency of Array.isArray(remote.requires) ? remote.requires : []) {
+    if (!installedRecord(installed, dependency)) {
+      throw new Error(`组件 ${id} 依赖 ${dependency}，请先安装 ${dependency}`);
+    }
+  }
+}
+
+async function downloadVerifiedPackage(registry, id, remote, staging) {
+  const bytes = await downloadPackage(registry, id);
+  if (sha256(bytes) !== remote.sha256) throw new Error(`${id} 组件包 SHA-256 不匹配`);
+  const manifest = await extractPackage(bytes, staging);
+  if (manifest.id !== id || manifest.version !== remote.version) throw new Error(`${id} 包内版本与注册表不一致`);
+  return manifest;
+}
+
+function swapAdapterCache(id, staging, work, fsImpl) {
+  const cacheDir = cachedAdapterDir(id);
+  const cacheParent = path.dirname(cacheDir);
+  const nextCache = path.join(cacheParent, `.adapter-next-${process.pid}`);
+  const backup = path.join(work, 'cache-backup');
+  let backedUp = false;
+  let swapStarted = false;
+  try {
+    fsImpl.rmSync(nextCache, { recursive: true, force: true });
+    fsImpl.mkdirSync(cacheParent, { recursive: true });
+    fsImpl.cpSync(staging, nextCache, { recursive: true });
+    if (fsImpl.existsSync(cacheDir)) {
+      fsImpl.cpSync(cacheDir, backup, { recursive: true });
+      backedUp = true;
+    }
+    swapStarted = true;
+    fsImpl.rmSync(cacheDir, { recursive: true, force: true });
+    fsImpl.renameSync(nextCache, cacheDir);
+  } catch (error) {
+    if (swapStarted) {
+      try {
+        fsImpl.rmSync(cacheDir, { recursive: true, force: true });
+        if (backedUp) fsImpl.cpSync(backup, cacheDir, { recursive: true });
+      } catch (cacheError) {
+        error.message += `；适配器缓存恢复失败：${cacheError.message}`;
+      }
+    }
+    fsImpl.rmSync(nextCache, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export async function installComponent(id, app, { fsImpl = fs } = {}) {
   assertValidComponentId(id);
   const registry = await loadRegistry();
   const remote = getComponent(registry.components, id);
   if (!remote) throw new Error(`注册表中不存在组件：${id}`);
   const installed = migrateInstalled('', app);
-  const previous = getComponent(installed.components, id);
+  if (installedRecord(installed, id)) throw new Error(`组件 ${id} 已安装，请使用 update 或 repair`);
+  assertRequirements(id, remote, installed);
+  const work = fsImpl.mkdtempSync(path.join(os.tmpdir(), `kcm-${id}-`));
+  const staging = path.join(work, 'package');
+  let adapterAttempted = false;
+  let cacheInstalled = false;
+  try {
+    await downloadVerifiedPackage(registry, id, remote, staging);
+    if (id === 'skill') {
+      installSkill(staging, fsImpl);
+      setOwn(installed.components, id, { version: remote.version, status: 'enabled' });
+      writeInstalled(installed);
+      return { id, version: remote.version, enabled: true, previousVersion: null };
+    }
+    adapterAttempted = true;
+    runAdapter(id, 'install', { app, dir: staging });
+    const check = inspect(id, app, staging);
+    if (!check.ok) throw new Error(`${id} 安装后自检失败：${check.actual.error || '状态异常'}`);
+    const enabled = typeof check.actual.enabled === 'boolean' ? check.actual.enabled : true;
+    swapAdapterCache(id, staging, work, fsImpl);
+    cacheInstalled = true;
+    setOwn(installed.components, id, { version: remote.version, status: enabled ? 'enabled' : 'disabled' });
+    writeInstalled(installed);
+    return { id, version: remote.version, enabled, previousVersion: null };
+  } catch (error) {
+    if (id !== 'skill' && adapterAttempted) {
+      try {
+        runAdapter(id, 'uninstall', { app, dir: staging });
+      } catch (rollbackError) {
+        error.message += `；安装回滚失败：${rollbackError.message}`;
+      }
+    }
+    if (cacheInstalled) {
+      try {
+        fsImpl.rmSync(cachedAdapterDir(id), { recursive: true, force: true });
+      } catch (rollbackError) {
+        error.message += `；适配器缓存清理失败：${rollbackError.message}`;
+      }
+    }
+    throw error;
+  } finally {
+    fsImpl.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+export async function updateComponent(id, app, { fsImpl = fs } = {}) {
+  assertValidComponentId(id);
+  const registry = await loadRegistry();
+  const remote = getComponent(registry.components, id);
+  if (!remote) throw new Error(`注册表中不存在组件：${id}`);
+  const installed = migrateInstalled('', app);
+  const previous = installedRecord(installed, id);
+  if (!previous) throw new Error(`组件 ${id} 尚未安装，请使用 install 安装`);
+  assertRequirements(id, remote, installed);
   const work = fsImpl.mkdtempSync(path.join(os.tmpdir(), `kcm-${id}-`));
   const staging = path.join(work, 'package');
   const snapshot = path.join(work, 'snapshot');
-  const cacheDir = id === 'skill' ? '' : cachedAdapterDir(id);
-  const cacheParent = cacheDir ? path.dirname(cacheDir) : '';
-  const nextCache = cacheDir ? path.join(cacheParent, `.adapter-next-${process.pid}`) : '';
-  const cacheBackup = path.join(work, 'cache-backup');
-  const previousAdapterDir = id === 'skill' ? '' : resolveAdapterDir(id, previous?.version || '');
-  const rollbackAdapterDir = previousAdapterDir || staging;
+  const rollbackAdapterDir = id === 'skill' ? '' : (resolveAdapterDir(id, previous.version) || staging);
+  const previousEnabled = previous.status === 'enabled';
   let snapshotTaken = false;
-  let cacheBackedUp = false;
-  let cacheSwapStarted = false;
   try {
-    const bytes = await downloadPackage(registry, id);
-    if (sha256(bytes) !== remote.sha256) throw new Error(`${id} 组件包 SHA-256 不匹配`);
-    const manifest = await extractPackage(bytes, staging);
-    if (manifest.id !== id || manifest.version !== remote.version) throw new Error(`${id} 包内版本与注册表不一致`);
-    const enabled = id === 'skill' ? true : previous ? previous.enabled === true : manifest.defaultEnabled === true;
+    await downloadVerifiedPackage(registry, id, remote, staging);
     if (id === 'skill') {
       installSkill(staging, fsImpl);
-    } else {
-      runAdapter(id, 'snapshot', { app, snapshot, dir: rollbackAdapterDir });
-      snapshotTaken = true;
-      runAdapter(id, 'install', { app, dir: staging });
-      if (!enabled) runAdapter(id, 'disable', { app, dir: staging });
-      const check = inspect(id, app, staging);
-      if (!check.ok) throw new Error(`${id} 安装后自检失败：${check.actual.error || '状态异常'}`);
-      if (typeof check.actual.enabled === 'boolean' && check.actual.enabled !== enabled) {
-        throw new Error(`${id} 安装后开关状态不符：期望${enabled ? '开启' : '关闭'}`);
-      }
-      fsImpl.rmSync(nextCache, { recursive: true, force: true });
-      fsImpl.mkdirSync(cacheParent, { recursive: true });
-      fsImpl.cpSync(staging, nextCache, { recursive: true });
-      if (fsImpl.existsSync(cacheDir)) {
-        fsImpl.cpSync(cacheDir, cacheBackup, { recursive: true });
-        cacheBackedUp = true;
-      }
-      cacheSwapStarted = true;
-      fsImpl.rmSync(cacheDir, { recursive: true, force: true });
-      fsImpl.renameSync(nextCache, cacheDir);
+      setOwn(installed.components, id, { version: remote.version, status: 'enabled' });
+      writeInstalled(installed);
+      return { id, version: remote.version, enabled: true, previousVersion: previous.version };
     }
-    setOwn(installed.components, id, { version: remote.version, enabled });
+    runAdapter(id, 'snapshot', { app, snapshot, dir: rollbackAdapterDir });
+    snapshotTaken = true;
+    runAdapter(id, 'install', { app, dir: staging });
+    if (!previousEnabled) runAdapter(id, 'disable', { app, dir: staging });
+    const check = inspect(id, app, staging);
+    if (!check.ok) throw new Error(`${id} 安装后自检失败：${check.actual.error || '状态异常'}`);
+    if (typeof check.actual.enabled === 'boolean' && check.actual.enabled !== previousEnabled) {
+      throw new Error(`${id} 安装后开关状态不符：期望${previousEnabled ? '开启' : '关闭'}`);
+    }
+    swapAdapterCache(id, staging, work, fsImpl);
+    setOwn(installed.components, id, { version: remote.version, status: previousEnabled ? 'enabled' : 'disabled' });
     writeInstalled(installed);
-    return { id, version: remote.version, enabled, previousVersion: previous?.version || null };
+    return { id, version: remote.version, enabled: previousEnabled, previousVersion: previous.version };
   } catch (error) {
-    if (cacheSwapStarted) {
-      try {
-        fsImpl.rmSync(cacheDir, { recursive: true, force: true });
-        if (cacheBackedUp) fsImpl.cpSync(cacheBackup, cacheDir, { recursive: true });
-      } catch (cacheError) {
-        error.message += `；适配器缓存恢复失败：${cacheError.message}`;
-      }
-    }
     if (snapshotTaken) {
       try {
         runAdapter(id, 'restore', { app, snapshot, dir: rollbackAdapterDir });
@@ -368,7 +527,6 @@ export async function installOrUpdate(id, app, { fsImpl = fs } = {}) {
     }
     throw error;
   } finally {
-    if (nextCache) fsImpl.rmSync(nextCache, { recursive: true, force: true });
     fsImpl.rmSync(work, { recursive: true, force: true });
   }
 }
@@ -376,18 +534,47 @@ export async function installOrUpdate(id, app, { fsImpl = fs } = {}) {
 function skillLifecycle(action, installed) {
   const version = localSkillVersion();
   if (action === 'enable') {
-    setOwn(installed.components, 'skill', { version, enabled: true });
+    setOwn(installed.components, 'skill', { version, status: 'enabled' });
     writeInstalled(installed);
     return { id: 'skill', enabled: true, alreadyEnabled: true, uninstalled: false };
   }
   if (action === 'disable') throw new Error('内置管理技能始终启用，不能关闭（disable 不适用于 skill）');
   if (action === 'uninstall') throw new Error('内置管理技能不能通过 kcmctl 卸载；如需移除请手动删除技能目录');
   if (action === 'repair') {
-    setOwn(installed.components, 'skill', { version, enabled: true });
+    setOwn(installed.components, 'skill', { version, status: 'enabled' });
     writeInstalled(installed);
     return { id: 'skill', enabled: true, builtin: true, uninstalled: false };
   }
   throw new Error(`不支持的生命周期动作：${action}`);
+}
+
+// 一次性兼容代码：旧版迁移产生的面板/宠物没有本地缓存适配器。执行 enable/disable/uninstall 等操作时，
+// 临时从注册表下载组件包并解压适配器执行，不修改已安装程序。后续版本删除旧版迁移逻辑时一并删除。
+async function temporaryAdapter(id) {
+  const registry = await loadRegistry();
+  const remote = getComponent(registry.components, id);
+  if (!remote) throw new Error(`注册表中不存在组件：${id}`);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), `kcm-adapter-${id}-`));
+  try {
+    const bytes = await downloadPackage(registry, id);
+    if (sha256(bytes) !== remote.sha256) throw new Error(`${id} 组件包 SHA-256 不匹配`);
+    const staging = path.join(work, 'package');
+    const manifest = await extractPackage(bytes, staging);
+    if (manifest.id !== id) throw new Error(`${id} 包内组件 ID 不符`);
+    return { dir: staging, cleanup: () => fs.rmSync(work, { recursive: true, force: true }) };
+  } catch (error) {
+    fs.rmSync(work, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+// 一次性兼容代码：优先使用已缓存适配器；缺失时回退到临时下载的组件包适配器（只服务于旧版迁移组件）。
+// 后续版本删除旧版迁移逻辑时一并删除该回退。
+async function acquireAdapterDir(id, app, version) {
+  const existing = resolveAdapterDir(id, version);
+  if (existing) return { dir: existing, cleanup: () => {} };
+  const temporary = await temporaryAdapter(id);
+  return { dir: temporary.dir, cleanup: temporary.cleanup };
 }
 
 async function lifecycle(action, id, app) {
@@ -395,42 +582,65 @@ async function lifecycle(action, id, app) {
   const installed = migrateInstalled('', app);
   if (id === 'skill') return skillLifecycle(action, installed);
   if (action === 'uninstall' && id === 'panel') {
-    const petRecord = getComponent(installed.components, 'pet');
+    const petRecord = installedRecord(installed, 'pet');
     if (petRecord || fs.existsSync(path.join(homeDir(), 'kcm', 'pets'))) {
-      runAdapter('pet', 'uninstall', { app, version: petRecord?.version || '' });
+      const petAdapter = await acquireAdapterDir('pet', app, petRecord?.version || '');
+      try {
+        runAdapter('pet', 'uninstall', { app, dir: petAdapter.dir });
+      } finally {
+        petAdapter.cleanup();
+      }
     }
     delete installed.components.pet;
     fs.rmSync(cachedAdapterDir('pet'), { recursive: true, force: true });
   }
-  const record = getComponent(installed.components, id);
+  const record = installedRecord(installed, id);
   if (!record && action !== 'uninstall') throw new Error(`组件 ${id} 尚未安装`);
+  if (id === 'pet' && action !== 'uninstall' && !installedRecord(installed, 'panel')) {
+    throw new Error('组件 pet 依赖 panel，请先安装 panel');
+  }
   const version = record?.version || '';
-  if (action === 'uninstall') runAdapter(id, 'uninstall', { app, version });
-  else if (action === 'enable') runAdapter(id, 'enable', { app, version });
-  else if (action === 'disable') runAdapter(id, 'disable', { app, version });
-  else if (action === 'repair') {
-    const dir = resolveAdapterDir(id, version);
-    if (!dir) throw new Error(`组件 ${id} 缺少可用适配器，请重新安装`);
-    runAdapter(id, 'install', { app, dir });
-    if (!record.enabled) runAdapter(id, 'disable', { app, dir });
-    const check = inspect(id, app, dir);
-    if (!check.ok) throw new Error(`${id} 修复后自检失败：${check.actual.error || '状态异常'}`);
-    if (typeof check.actual.enabled === 'boolean' && check.actual.enabled !== record.enabled) {
-      throw new Error(`${id} 修复后开关状态不符：期望${record.enabled ? '开启' : '关闭'}`);
-    }
-  } else throw new Error(`不支持的生命周期动作：${action}`);
+  // 一次性兼容代码：旧版迁移组件缺少缓存适配器时，repair 通过下载最新组件包完成修复。
+  // 后续版本删除旧版迁移逻辑时恢复为要求本地适配器缓存。
+  if (action === 'repair' && !resolveAdapterDir(id, version)) {
+    const result = await updateComponent(id, app);
+    return { id, enabled: result.enabled, uninstalled: false };
+  }
+  const adapter = await acquireAdapterDir(id, app, version);
+  try {
+    if (action === 'uninstall') runAdapter(id, 'uninstall', { app, dir: adapter.dir, version });
+    else if (action === 'enable') runAdapter(id, 'enable', { app, dir: adapter.dir, version });
+    else if (action === 'disable') runAdapter(id, 'disable', { app, dir: adapter.dir, version });
+    else if (action === 'repair') {
+      const recordEnabled = record.status === 'enabled';
+      runAdapter(id, 'install', { app, dir: adapter.dir });
+      if (!recordEnabled) runAdapter(id, 'disable', { app, dir: adapter.dir });
+      const check = inspect(id, app, adapter.dir);
+      if (!check.ok) throw new Error(`${id} 修复后自检失败：${check.actual.error || '状态异常'}`);
+      if (typeof check.actual.enabled === 'boolean' && check.actual.enabled !== recordEnabled) {
+        throw new Error(`${id} 修复后开关状态不符：期望${recordEnabled ? '开启' : '关闭'}`);
+      }
+    } else throw new Error(`不支持的生命周期动作：${action}`);
+  } finally {
+    adapter.cleanup();
+  }
   if (action === 'uninstall') {
     delete installed.components[id];
     fs.rmSync(cachedAdapterDir(id), { recursive: true, force: true });
-  } else installed.components[id].enabled = action === 'enable' || (action === 'repair' ? record.enabled : action !== 'disable');
+  } else if (action === 'enable') installed.components[id].status = 'enabled';
+  else if (action === 'disable') installed.components[id].status = 'disabled';
+  else if (action === 'repair') installed.components[id].status = record.status;
   writeInstalled(installed);
-  return { id, enabled: installed.components[id]?.enabled ?? null, uninstalled: action === 'uninstall' };
+  const current = installed.components[id];
+  const enabled = current ? current.status === 'enabled' : null;
+  return { id, enabled, uninstalled: action === 'uninstall' };
 }
 
 function printStatus(result) {
+  const statusText = { 'not-installed': '未安装', declined: '已拒绝', 'up-to-date': '已是最新', update: '可更新', ahead: '本地领先' };
   for (const [id, item] of Object.entries(result.components)) {
     const enabled = item.enabled === null ? '—' : item.enabled ? '开启' : '关闭';
-    console.log(`${id}\t${item.status}\t本地 ${item.local || '未安装'}\t远端 ${item.remote}\t${enabled}`);
+    console.log(`${id}\t${statusText[item.status] || item.status}\t本地 ${item.local || '未安装'}\t远端 ${item.remote}\t${enabled}`);
     if (item.actual && !item.ok) console.log(`  实际状态异常：${item.actual.error || '需要修复'}`);
   }
 }
@@ -463,27 +673,41 @@ async function main() {
   if (args.action === 'install' && args.all) {
     throw new Error('不支持 install --all：新组件不会批量自动安装，请确认后逐个指定组件 ID（kcmctl.mjs install <id>）');
   }
+  if (args.action === 'decline') {
+    if (!args.id) throw new Error('请指定要暂不安装的插件 ID');
+    const installed = migrateInstalled('', args.app);
+    if (installedRecord(installed, args.id)) throw new Error(`组件 ${args.id} 已安装，无需记录为已拒绝`);
+    const registry = await loadRegistry();
+    const remote = getComponent(registry.components, args.id);
+    if (!remote) throw new Error(`注册表中不存在组件：${args.id}`);
+    setOwn(installed.components, args.id, { version: remote.version, status: 'declined' });
+    writeInstalled(installed);
+    console.log(JSON.stringify({ ok: true, id: args.id, version: remote.version, status: 'declined' }, null, 2));
+    return;
+  }
   if (['install', 'update'].includes(args.action)) {
     if (!args.id && !args.all) throw new Error(args.action === 'install' ? '请指定要安装的组件 ID' : '请指定组件 ID 或 --all');
     const installed = migrateInstalled('', args.app);
-    if (args.action === 'install' && getComponent(installed.components, args.id)) {
+    if (args.action === 'install' && installedRecord(installed, args.id)) {
       throw new Error(`组件 ${args.id} 已安装，请使用 update 或 repair`);
     }
-    if (args.action === 'update' && args.id && !getComponent(installed.components, args.id)) {
+    if (args.action === 'update' && args.id && !installedRecord(installed, args.id)) {
       throw new Error(`组件 ${args.id} 尚未安装，请使用 install 安装`);
     }
     const registry = await loadRegistry();
     const ids = args.all
       ? Object.keys(installed.components).filter((id) => {
         const remote = getComponent(registry.components, id);
-        const local = getComponent(installed.components, id);
+        const local = installedRecord(installed, id);
         return Boolean(remote && local && compareVersions(local.version, remote.version) < 0);
       })
       : [args.id];
     ids.sort((left, right) => (left === 'skill' ? -1 : right === 'skill' ? 1 : 0));
     const results = [];
     for (let index = 0; index < ids.length; index += 1) {
-      const result = await installOrUpdate(ids[index], args.app);
+      const result = args.action === 'install'
+        ? await installComponent(ids[index], args.app)
+        : await updateComponent(ids[index], args.app);
       results.push(result);
       if (ids[index] === 'skill' && args.all && reexecUpdatedSkill(args, ids.length - index - 1)) return;
     }
@@ -505,19 +729,19 @@ async function main() {
   } catch (error) {
     if (process.env.KCM_REGISTRY_FILE && !args.offline) throw error;
     registry = {
-      schemaVersion: 1,
+      schemaVersion: 2,
+      repo: 'https://github.com/bfjnbvf/kimi-code-monitor',
       components: Object.fromEntries(Object.entries(installed.components).map(([id, record]) => [id, {
         version: record.version,
-        ref: '0'.repeat(40),
-        payload: `${id}.zip`,
+        url: `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/${id}/kcm-${id}-v${record.version}.zip`,
         sha256: '0'.repeat(64),
-        changelog: `components/${id}/CHANGELOG.md`,
+        changelog: '# 离线状态下不可用',
       }])),
     };
   }
   const components = decideComponents(registry, installed);
   for (const id of Object.keys(components)) {
-    if (getComponent(installed.components, id)) {
+    if (installedRecord(installed, id)) {
       components[id] = { ...components[id], ...inspect(id, args.app, '', components[id].local) };
     }
   }

@@ -1,4 +1,4 @@
-import { clearAllSnapshots, clearSnapshots, listSnapshots, loadSnapshotBytes, type SnapshotMeta } from "../history";
+import { clearSnapshots, listSnapshots, loadSnapshotBytes, type SnapshotMeta } from "../history";
 import { listAppsForFile, openWithApp, type OpenInAppItem } from "../open-in-app";
 import { formatTimestamp, t } from "../i18n";
 
@@ -22,6 +22,7 @@ export interface DockHandlers {
 export interface DockState {
   kind: string;
   filePath: string;
+  currentHash?: string;
   diffActive: boolean;
   diffLabel?: string;
   diffIns?: number;
@@ -96,13 +97,33 @@ export class PreviewDock {
     this.render();
   }
 
+  fit() {
+    const el = this.element;
+    if (el.style.display === "none" || !el.isConnected) return;
+    el.classList.remove("is-compact");
+    const children = Array.from(el.children).filter((child) => !child.classList.contains("kfp-dock-popover"));
+    if (children.length === 0) return;
+    const style = getComputedStyle(el);
+    const gap = Number.parseFloat(style.columnGap || style.gap) || 0;
+    const padding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+    const border = (Number.parseFloat(style.borderLeftWidth) || 0) + (Number.parseFloat(style.borderRightWidth) || 0);
+    const content = children.reduce((sum, child) => sum + child.getBoundingClientRect().width, 0) + gap * Math.max(0, children.length - 1);
+    const maxWidth = Number.parseFloat(el.style.maxWidth);
+    const fallback = (el.parentElement?.getBoundingClientRect().width ?? 0) - 24;
+    const available = Number.isFinite(maxWidth) && maxWidth > 0 ? maxWidth : fallback;
+    if (available <= 0) return;
+    if (content + padding + border > available + 0.5) el.classList.add("is-compact");
+  }
+
   setZoom(scale: number, mode: PresetZoomMode | "custom") {
     this.state.zoomLabel = `${Math.round(scale * 100)}%`;
     this.state.zoomMode = mode;
     if (this.editingZoom) return;
     const el = this.element.querySelector<HTMLElement>(".kfp-dock-zoom-label");
-    if (el) el.textContent = this.state.zoomLabel;
-    else this.render();
+    if (el) {
+      el.textContent = this.state.zoomLabel;
+      this.fit();
+    } else this.render();
   }
 
   private makeButton(
@@ -124,7 +145,7 @@ export class PreviewDock {
     btn.type = "button";
     btn.setAttribute("aria-label", label);
     btn.title = label;
-    btn.innerHTML = `<span ${this.scopeAttr} class="ui-button__content">${icon}${iconOnly ? "" : `<span>${label}</span>`}</span>`;
+    btn.innerHTML = `<span ${this.scopeAttr} class="ui-button__content">${icon}${iconOnly ? "" : `<span class="kfp-dock-label">${label}</span>`}</span>`;
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       onClick();
@@ -159,6 +180,7 @@ export class PreviewDock {
         exportBtn.title = t("exportRedlineTitle");
       }
       this.element.appendChild(this.makeZoomGroup());
+      this.fit();
       return;
     }
 
@@ -186,6 +208,7 @@ export class PreviewDock {
     if (this.state.kind === "docx") {
       this.element.appendChild(this.makeZoomGroup());
     }
+    this.fit();
   }
 
   private makeZoomGroup(): HTMLElement {
@@ -344,10 +367,12 @@ export class PreviewDock {
       row.addEventListener("click", () => {
         this.closePopover();
         void openWithApp(appId, this.state.filePath)
-          .then((ok) => {
-            if (!ok) this.handlers.onError(t("openFailed"));
+          .then((result) => {
+            if (!result.ok) {
+              this.handlers.onError(result.error ? t("openFailedDetail", { msg: result.error }) : t("openFailed"));
+            }
           })
-          .catch(() => this.handlers.onError(t("openFailed")));
+          .catch((error) => this.handlers.onError(t("openFailedDetail", { msg: errorMessage(error) })));
       });
       list.appendChild(row);
     };
@@ -408,19 +433,7 @@ export class PreviewDock {
         this.handlers.onError(t("actionFailed", { msg: errorMessage(error) }));
       }
     });
-    const clearAll = document.createElement("button");
-    clearAll.type = "button";
-    clearAll.textContent = t("clearAllHistory");
-    clearAll.addEventListener("click", async () => {
-      try {
-        await clearAllSnapshots();
-        this.snapshots = [];
-        this.renderPopoverList(list);
-      } catch (error) {
-        this.handlers.onError(t("actionFailed", { msg: errorMessage(error) }));
-      }
-    });
-    footer.append(pick, clear, clearAll);
+    footer.append(pick, clear);
     pop.appendChild(footer);
 
     this.element.appendChild(pop);
@@ -445,14 +458,17 @@ export class PreviewDock {
 
   private renderPopoverList(list: HTMLElement) {
     list.replaceChildren();
-    if (this.snapshots.length === 0) {
+    const visible = this.snapshots.filter(
+      (item) => !this.state.currentHash || item.hash !== this.state.currentHash,
+    );
+    if (visible.length === 0) {
       const empty = document.createElement("div");
       empty.className = "kfp-dock-empty";
       empty.textContent = t("historyEmpty");
       list.appendChild(empty);
       return;
     }
-    for (const item of this.snapshots) {
+    for (const item of visible) {
       const row = document.createElement("button");
       row.type = "button";
       row.className = "kfp-dock-history-item";
@@ -482,6 +498,11 @@ export class PreviewDock {
       }
     }
   };
+
+  async showHistoryPopover() {
+    if (this.popover) return;
+    await this.toggleHistoryPopover();
+  }
 
   closePopover() {
     this.popover?.remove();

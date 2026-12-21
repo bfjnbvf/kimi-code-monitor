@@ -373,7 +373,7 @@ async function startOAuthInternal(options = {}) {
   if (!targetAccountId && !options.forceNew) {
     const store = await readAccountStore();
     const active = activeAccountOf(store);
-    if (active && (active.needsReauth || !isTokenShapeValid(active.token))) {
+    if (tokenNeedsFreshAuthorization(active)) {
       targetAccountId = active.id;
     }
   }
@@ -469,16 +469,20 @@ export async function authStatus() {
   if (pendingAuthorization && Date.now() >= pendingAuthorization.expiresAt) {
     await clearPendingAuthorization({ closeTab: true });
   }
-  const store = await readAccountStore();
-  const accounts = store.accounts.map((account) => ({
+  let store = await readAccountStore();
+  const listAccounts = () => store.accounts.map((account) => ({
     id: account.id,
     label: account.label,
     active: account.id === store.activeId,
     needsReauth: Boolean(account.needsReauth || !isTokenShapeValid(account.token))
   }));
+  let accounts = listAccounts();
   // 与额度请求走同一有效性检查：必要时刷新过期 token；刷新失败则不能继续显示“已授权”。
   const token = await getValidTokenForAccount(activeAccountOf(store));
   if (!token) {
+    // 刷新失败可能刚把账户标记为需重新授权或清空 token；重读账户表，避免本轮响应仍显示正常。
+    store = await readAccountStore();
+    accounts = listAccounts();
     return {
       ok: true,
       authorized: false,
@@ -627,28 +631,35 @@ export function refreshTokenSingleFlight(accountId, token) {
 }
 
 async function refreshToken(accountId, token) {
-  const refreshRevision = authRevision;
   const response = await postForm(TOKEN_API, {
     client_id: CLIENT_ID,
     grant_type: 'refresh_token',
     refresh_token: token.refresh_token
   });
-  if (!response.ok) throw await httpError('Kimi token 刷新', response);
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    if (isPermanentRefreshError(response.status, data)) {
+      await markAccountNeedsReauth(accountId, token.access_token);
+    }
+    throw httpErrorFromData('Kimi token 刷新', response.status, data);
+  }
   const data = await response.json();
-  if (refreshRevision !== authRevision) throw new Error('授权状态已改变');
 
   const refreshed = normalizeToken(data, token.refresh_token);
   let found = false;
+  let stale = false;
   await updateAccountInStore(accountId, (account) => {
     found = true;
-    // 刷新期间账户被移除或已重新授权换新 token：旧结果直接作废
-    if (account.token && account.token.refresh_token !== token.refresh_token) {
-      throw new Error('授权状态已改变');
+    // 刷新期间账户被移除、被重置，或已重新授权换新 token：旧结果直接作废。
+    // 切换其他激活账户不影响该账户自己的刷新结果（服务端可能已轮换 refresh_token）。
+    if (!account.token || account.needsReauth || account.token.refresh_token !== token.refresh_token) {
+      stale = true;
+      return false;
     }
     account.token = refreshed;
     account.needsReauth = false;
   });
-  if (!found) throw new Error('授权状态已改变');
+  if (!found || stale) throw new Error('授权状态已改变');
   return refreshed;
 }
 
@@ -714,10 +725,20 @@ async function identityHeaders() {
   };
 }
 
+function httpErrorFromData(label, status, data) {
+  const detail = data?.error?.message || data?.error_description || data?.message || data?.error;
+  return new Error(`${label} HTTP ${status}${detail ? `: ${detail}` : ''}`);
+}
+
 export async function httpError(label, response) {
   const data = await response.json().catch(() => ({}));
-  const detail = data?.error?.message || data?.error_description || data?.message || data?.error;
-  return new Error(`${label} HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
+  return httpErrorFromData(label, response.status, data);
+}
+
+function isPermanentRefreshError(status, data) {
+  const code = typeof data?.error === 'string' ? data.error : '';
+  if (code === 'server_error' || code === 'temporarily_unavailable' || code === 'slow_down') return false;
+  return status === 400 || status === 401 || status === 403;
 }
 
 // 授权域内的 token 形状校验与按账户取有效 token（额度/命名共用）
@@ -738,4 +759,10 @@ export function isTokenShapeValid(token) {
     typeof token.refresh_token === 'string' && token.refresh_token &&
     Number.isFinite(token.expires_at)
   );
+}
+
+function tokenNeedsFreshAuthorization(account) {
+  if (!account) return false;
+  if (account.needsReauth || !isTokenShapeValid(account.token)) return true;
+  return account.token.expires_at <= Math.floor(Date.now() / 1_000) + REFRESH_MARGIN_SECONDS;
 }

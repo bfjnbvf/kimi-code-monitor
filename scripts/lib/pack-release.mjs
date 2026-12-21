@@ -1,4 +1,4 @@
-// 完整发行编排：构建 4 个主资产 + 4 个组件 ZIP，最后一次性生成并校验完整 SHA256SUMS。
+// 完整发行编排：构建 4 个主资产 + 5 个组件 ZIP，最后一次性生成并校验完整 SHA256SUMS。
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';

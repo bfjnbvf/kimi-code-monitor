@@ -1,7 +1,7 @@
 const NAVIGATION_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
 const INLINE_RASTER_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon)[;,]/i;
 const NAVIGATION_URL_ATTRS = new Set([
-  'action', 'formaction', 'cite', 'longdesc', 'manifest', 'codebase', 'classid', 'ping'
+  'action', 'formaction', 'cite', 'longdesc', 'manifest', 'codebase', 'classid'
 ]);
 const RESOURCE_URL_ATTRS = new Set(['src', 'poster', 'srcset', 'background', 'dynsrc', 'lowsrc']);
 
@@ -48,7 +48,7 @@ export function sanitizeHtml(node) {
       const isDangerousUrl = /^(javascript:|vbscript:|data:text\/html|data:image\/svg\+xml)/i.test(compact);
       // 内联 style 可经 url() 请求远程资源或覆盖整页样式，直接移除
       const isInlineStyle = attrName === 'style';
-      let isInvalidUrl = false;
+      let isInvalidUrl = attrName === 'ping';
       // <a href> 是普通导航链接，不能和会主动加载远程资源的 src 一样删除；
       // SVG <image>/<use> 等元素的 href 仍按远程资源处理。危险协议统一拦截。
       const isLinkAttr = attrName === 'href' || attrName === 'xlink:href';

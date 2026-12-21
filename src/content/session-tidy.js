@@ -166,3 +166,11 @@ function handleRuntimeMessage(message, _sender, sendResponse) {
 export function initSessionTidy() {
   chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 }
+
+export function disposeSessionTidy() {
+  try {
+    chrome.runtime.onMessage.removeListener(handleRuntimeMessage);
+  } catch (error) {
+    // 扩展上下文失效时监听器会随上下文一起销毁
+  }
+}

@@ -205,6 +205,7 @@ export function startDirectMode() {
   let ws = null;
   let retry = 0;
   let protocolVersion = 0;
+  let subscriptionId = '';
   let protocol3Transcript = createProtocol3Transcript();
   const protocol3Pending = new Map();
   let protocol3RequestSeq = 0;
@@ -336,6 +337,7 @@ export function startDirectMode() {
     initialHistoryReplay = false;
     const id = `s${Date.now()}`;
     if (protocolVersion >= 2) {
+      subscriptionId = id;
       ws.send(JSON.stringify({
         type: 'subscribe_v2',
         id,
@@ -343,6 +345,7 @@ export function startDirectMode() {
       }));
       return;
     }
+    subscriptionId = '';
     initialHistoryReplay = focusedSeq === 0;
     ws.send(JSON.stringify({ type: 'subscribe', id, payload: { session_ids: ids } }));
   }
@@ -360,6 +363,7 @@ export function startDirectMode() {
     clearProtocolTimers();
     protocol3Pending.clear();
     protocolVersion = 0;
+    subscriptionId = '';
     awaitingAck = false;
     initialHistoryReplay = false;
     try {
@@ -388,6 +392,7 @@ export function startDirectMode() {
       clearProtocolTimers();
       protocol3Pending.clear();
       protocolVersion = 0;
+      subscriptionId = '';
       awaitingAck = false;
       ws = null;
       debug({ wsState: `closed(r${retry})` });
@@ -480,6 +485,7 @@ export function startDirectMode() {
       return;
     }
     if (protocolVersion >= 2 && m.type === 'ack' && m.id === 'h1') return;
+    if (protocolVersion >= 2 && m.type === 'ack' && subscriptionId && m.id !== subscriptionId) return;
     if (m.type === 'ack' || m.type === 'resync_required') {
       awaitingAck = false;
       initialHistoryReplay = false;

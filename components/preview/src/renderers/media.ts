@@ -3,9 +3,9 @@ import { t } from "../i18n";
 import type { Renderer } from "../types";
 
 export const renderMedia: Renderer = async ({ filePath, host }) => {
-  const url = await loadMediaUrl(filePath);
   const isVideo = /\.(mp4|mov|webm|m4v|mkv)$/i.test(filePath);
   const fileName = filePath.split("/").pop() ?? filePath;
+  const url = await loadMediaUrl(filePath);
 
   const wrap = document.createElement("div");
   wrap.className = `kfp-media ${isVideo ? "is-video" : "is-audio"}`;

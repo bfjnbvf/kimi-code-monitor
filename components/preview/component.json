@@ -1,13 +1,12 @@
 {
   "id": "preview",
   "name": "文件预览增强",
-  "version": "0.4.2",
+  "version": "0.1.0",
   "description": "DOCX、Excel、音频和视频的原生预览与划词引用",
   "adapter": {
     "runtime": "node",
     "entry": "adapter.mjs"
   },
-  "defaultEnabled": false,
   "preserves": [
     "kfp-history IndexedDB",
     "预览设置"

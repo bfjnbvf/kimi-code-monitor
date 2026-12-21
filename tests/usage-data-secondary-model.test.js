@@ -227,6 +227,31 @@ test('断开连接移除 SECONDARY_MODEL_STORAGE_KEY 及全部 CLI 用量缓存'
   }
 });
 
+test('并发刷新共用同一扫描 promise，不会启动两次扫描', async () => {
+  let directoryCalls = 0;
+  const base = makeRootHandle({
+    configToml: '[secondary_model]\nmodel = "concurrent-secondary"\n',
+    wireTextByPath: { 'ws/session_1/agents/main/wire.jsonl': WIRE_LINE }
+  });
+  const slowHandle = {
+    ...base,
+    async getDirectoryHandle(name) {
+      directoryCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return base.getDirectoryHandle(name);
+    }
+  };
+  await putHandle(slowHandle);
+  const first = refreshCliUsage({ force: false });
+  const second = refreshCliUsage({ force: false });
+  assert.equal(first, second);
+  const [left, right] = await Promise.all([first, second]);
+  assert.equal(left.ok, true);
+  assert.equal(right.ok, true);
+  assert.equal(directoryCalls, 1);
+  assert.equal(storageData.get(SECONDARY_KEY), 'concurrent-secondary');
+});
+
 test('断开连接等待进行中的扫描结束，扫描写入的次级模型不会复活', async () => {
   const base = makeRootHandle({
     configToml: '[secondary_model]\nmodel = "slow-secondary"\n',

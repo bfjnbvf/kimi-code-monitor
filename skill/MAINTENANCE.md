@@ -1,18 +1,24 @@
 skill-version: 15.0
-patch-version: 3.9.0
+patch-version: 4.0.0
 repo: https://github.com/bfjnbvf/kimi-code-monitor
-skill-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v3.9.0/kimi-code-monitor-skill-v3.9.0.zip
-patch-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v3.9.0/kimi-code-monitor-desktop-v3.9.0.zip
+skill-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.0/kimi-code-monitor-skill-v4.0.0.zip
+patch-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.0/kimi-code-monitor-desktop-v4.0.0.zip
 
 # 更新记录
 
 ## 15.0（2026-12-18）
 
-配套补丁 3.9.0：
+配套补丁 4.0.0：
 
 - **运维技能 15.0：JSON 组件管理**：技能、面板与组件统一通过 `releases/registry.json` 检查版本和下载产物，新增 `kcmctl.mjs` 生命周期执行器与本机 `installed.json` 状态记录
-- **组件状态保持**：支持独立安装、开关、更新、卸载与修复；首次从现有安装迁移时不重新下载健康组件，客户端升级后按原状态恢复
-- **配套面板 3.9.0：语言自动跟随**：客户端设置切换中英文后，面板约在一秒内自动重绘，无需手动刷新
+- **技能与插件按需分离**：技能包只包含管理技能本身与插件说明文档 `components/<id>/reference.md`，不内嵌任何插件程序或载荷；插件只在用户明确同意安装后按 `releases/registry.json` 中的仓库发行目录地址下载，安装后直接启用。`pet` 依赖 `panel`，`preview` 与 `search` 可独立安装
+- **注册表内嵌更新说明**：每个组件在 `releases/registry.json` 内嵌最新 10 个版本的 `changelog`，更新时按本地到远端版本区间汇总主要变化并简洁介绍；完整历史保留在各组件 `CHANGELOG.md`
+- **组件状态保持**：支持独立安装、开关、更新、卸载与修复；旧版升级时只迁移本机已有面板与宠物的版本、开关、宠物素材和配置，不重新下载健康组件；客户端升级后按原状态恢复。相关旧版迁移代码已标注为一次性兼容代码，后续版本删除
+- **未安装插件引导与拒绝记录**：`installed.json` 按组件记录 `enabled / disabled / declined` 状态；更新或检查时展示尚未安装插件的变更并询问是否安装，用户拒绝后记录为 `declined`，后续不再重复询问当前版本，新版本发布后重新提示
+- **文件预览增强插件**：新增 `preview` 组件（按需安装后启用），支持 DOCX、Excel、音频和视频预览及划词引用、DOCX 原格式渲染与修改对比（DIFF），可独立安装、开关、更新、卸载和修复
+- **全文搜索插件**：新增 `search` 组件（按需安装后启用），可独立安装、开关、更新、卸载和修复；在 `⌘K` 原生搜索面板中按搜索范围、时间、会话状态和消息角色搜索全部历史对话内容；需要 Python 3.9+ 与 SQLite FTS5 trigram，支持 Windows 解释器选择和进程管理，服务不可用时安装明确失败
+- **组件事务与边界加固**：首次安装后段失败会卸载载荷并清理缓存与登记；标题支持无序多关键词，Step Plan 空比例不误报，收藏移除 `ping` 属性；依赖审计通过
+- **配套面板 4.0.0：语言自动跟随**：客户端设置切换中英文后，面板约在一秒内自动重绘，无需手动刷新
 - **宠物联动规则**：宠物代码继续嵌入面板；卸载宠物仅关闭功能并删除已下载素材，卸载面板时同步清理宠物及其素材
 
 ## 14.2（2026-11-27）

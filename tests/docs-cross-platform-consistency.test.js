@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { parseRegistry, readInstalled } from '../src/component-registry.mjs';
+import { componentPayloadPath, parseRegistry, readInstalled } from '../src/component-registry.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
@@ -29,18 +29,18 @@ test('DESKTOP-PATCH、SKILL-INSTALL 与 CLI-HUD 的资产版本和下载地址�
   const cliHud = read('docs', 'CLI-HUD.md');
 
   assertCurrentAssetVersions(desktop, 'docs/DESKTOP-PATCH.md');
-  assertCurrentAssetVersions(skillInstall, 'docs/SKILL-INSTALL.md');
   assertCurrentAssetVersions(cliHud, 'docs/CLI-HUD.md');
 
   const desktopAsset = `kimi-code-monitor-desktop-v${manifest.version}.zip`;
   const skillAsset = `kimi-code-monitor-skill-v${manifest.version}.zip`;
   const cliAsset = `kimi-code-monitor-cli-v${manifest.version}.zip`;
   const expectedDesktopUrl = `https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/${desktopAsset}`;
-  const expectedSkillUrl = `https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/${skillAsset}`;
+  const expectedSkillUrl = `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill/kcm-skill-v${manifest.version}.zip`;
 
   assert.ok(desktop.includes(expectedDesktopUrl));
   assert.equal(path.basename(new URL(field('patch-download')).pathname), desktopAsset);
   assert.ok(skillInstall.includes(expectedSkillUrl));
+  assert.ok(skillInstall.includes('releases/registry.json'));
   assert.equal(path.basename(new URL(field('skill-download')).pathname), skillAsset);
   assert.ok(cliHud.includes(cliAsset));
 
@@ -52,30 +52,30 @@ test('DESKTOP-PATCH、SKILL-INSTALL 与 CLI-HUD 的资产版本和下载地址�
   assert.ok(desktop.includes('kcm/pets/'), 'docs/DESKTOP-PATCH.md 应说明裸补丁卸载不删除长期宠物库');
 });
 
-test('组件文档与注册表一致：不可变 Release 资产地址、完整 SHA256SUMS 规则', () => {
+test('组件文档与注册表一致：仓库发行目录地址、内嵌 changelog 与 SHA256SUMS 规则', () => {
   const registry = parseRegistry(read('releases', 'registry.json'));
   for (const [id, entry] of Object.entries(registry.components)) {
-    const actual = crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, entry.payload))).digest('hex');
+    const relative = componentPayloadPath(entry.url);
+    const actual = crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, relative))).digest('hex');
     assert.equal(actual, entry.sha256, `${id} 组件包 SHA-256 与注册表不一致`);
+    assert.ok(entry.changelog.includes('## v'), `${id} 注册表缺少内嵌 changelog`);
   }
 
   const componentsDoc = read('docs', 'COMPONENTS.md');
+  const releaseDoc = read('docs', 'RELEASE.md');
   const skillComponents = read('skill', 'references', 'components.md');
   for (const [label, text] of [['docs/COMPONENTS.md', componentsDoc], ['skill/references/components.md', skillComponents]]) {
     assert.ok(text.includes('releases/registry.json'), `${label} 缺少 registry.json`);
     assert.ok(text.includes('installed.json'), `${label} 缺少 installed.json`);
-    assert.ok(text.includes('releases/download/<tag>/<asset>'), `${label} 缺少不可变 Release 资产地址规则`);
-    assert.ok(text.includes('SHA256SUMS'), `${label} 缺少 SHA256SUMS 规则`);
-    for (const asset of [
-      'kimi-code-monitor-web-', 'kimi-code-monitor-desktop-', 'kimi-code-monitor-cli-', 'kimi-code-monitor-skill-',
-      'kcm-skill-', 'kcm-panel-', 'kcm-pet-', 'kcm-preview-',
-    ]) assert.ok(text.includes(asset), `${label} 的 SHA256SUMS 未覆盖 ${asset}`);
+    assert.ok(text.includes('raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/'), `${label} 缺少仓库发行目录地址规则`);
+    assert.ok(text.includes('changelog'), `${label} 缺少内嵌 changelog 说明`);
   }
-  assert.ok(componentsDoc.includes('releases/download/v3.9.0/kcm-search-v0.1.0.zip'));
-  assert.match(componentsDoc, /"tag":\s*"v3\.9\.0"/);
-  assert.match(componentsDoc, /"asset":\s*"kcm-search-v0\.1\.0\.zip"/);
-  assert.match(componentsDoc, /按路径排序/);
-  assert.match(componentsDoc, /不得清空或覆盖其他资产与组件条目/);
+  assert.ok(releaseDoc.includes('过渡 Release'));
+  assert.ok(releaseDoc.includes('raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/'));
+  assert.ok(componentsDoc.includes('releases/search/kcm-search-v0.1.0.zip'));
+  assert.ok(componentsDoc.includes('raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/search/kcm-search-v0.1.0.zip'));
+  assert.ok(skillComponents.includes('SHA256SUMS'));
+  assert.ok(componentsDoc.includes('SHA256SUMS'));
 });
 
 test('宠物删除与面板联动清理作为用户数据默认保留的明确例外写入文档，且与清单和代码一致', () => {
@@ -95,8 +95,9 @@ test('宠物删除与面板联动清理作为用户数据默认保留的明确�
   }
 
   const ctl = read('skill', 'scripts', 'kcmctl.mjs');
+  const lifecycleCtl = ctl.slice(ctl.indexOf('async function lifecycle'));
   const petAdapter = read('components', 'pet', 'adapter.mjs');
-  assert.ok(ctl.indexOf("runAdapter('pet', 'uninstall'") < ctl.indexOf("runAdapter(id, 'uninstall'"), '面板卸载必须先清理宠物');
+  assert.ok(lifecycleCtl.indexOf("runAdapter('pet', 'uninstall'") < lifecycleCtl.indexOf("runAdapter(id, 'uninstall'"), '面板卸载必须先清理宠物');
   assert.ok(petAdapter.includes("managePet('disable'"), '宠物卸载必须先关闭功能');
   assert.ok(petAdapter.includes("path.join(distDirOf(root), 'kcm', 'pet')"), '宠物卸载必须删除客户端运行副本');
 });
@@ -118,8 +119,8 @@ test('临时目录中单独卸载宠物会关闭并删除素材与运行副本�
     fs.writeFileSync(path.join(app, 'kcm', 'loader.js'), '// panel');
     fs.writeFileSync(path.join(app, 'kcm', 'pet', 'active.webp'), 'pet');
     fs.writeFileSync(path.join(home, 'kcm', 'installed.json'), JSON.stringify({
-      schemaVersion: 1,
-      components: { panel: { version: manifest.version, enabled: true }, pet: { version: petVersion(), enabled: true } },
+      schemaVersion: 2,
+      components: { panel: { version: manifest.version, status: 'enabled' }, pet: { version: petVersion(), status: 'enabled' } },
     }));
 
     const source = path.join(root, 'components');
@@ -128,7 +129,7 @@ test('临时目录中单独卸载宠物会关闭并删除素材与运行副本�
     for (const name of ['component.json', 'adapter.mjs']) fs.copyFileSync(path.join(ROOT, 'components', 'pet', name), path.join(petDir, name));
     fs.copyFileSync(path.join(ROOT, 'src', 'client-app.mjs'), path.join(petDir, 'client-app.mjs'));
     await build({
-      entryPoints: [path.join(ROOT, 'skill', 'scripts', 'pet-manager.mjs')],
+      entryPoints: [path.join(ROOT, 'components', 'pet', 'pet-manager.mjs')],
       bundle: true, platform: 'node', format: 'esm', target: 'node18', logLevel: 'silent',
       outfile: path.join(petDir, 'pet-manager.mjs'),
     });
@@ -144,7 +145,7 @@ test('临时目录中单独卸载宠物会关闭并删除素材与运行副本�
     assert.equal(fs.existsSync(path.join(app, 'kcm', 'loader.js')), true, '面板代码应保留');
     const installed = readInstalled(home).components;
     assert.equal(installed.pet, undefined);
-    assert.deepEqual(installed.panel, { version: manifest.version, enabled: true });
+    assert.deepEqual(installed.panel, { version: manifest.version, status: 'enabled' });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

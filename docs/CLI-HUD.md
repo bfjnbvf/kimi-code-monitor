@@ -8,7 +8,7 @@
 
 ## 安装（Release zip）
 
-从 Releases 下载 `kimi-code-monitor-cli-v3.9.0.zip` 与同 Release 的 `SHA256SUMS`，核对清单中该 zip 对应行的 SHA-256（macOS：`shasum -a 256 kimi-code-monitor-cli-v3.9.0.zip`；Windows：`Get-FileHash .\kimi-code-monitor-cli-v3.9.0.zip -Algorithm SHA256`），解压后：
+从 Releases 下载 `kimi-code-monitor-cli-v4.0.0.zip` 与同 Release 的 `SHA256SUMS`，核对清单中该 zip 对应行的 SHA-256（macOS：`shasum -a 256 kimi-code-monitor-cli-v4.0.0.zip`；Windows：`Get-FileHash .\kimi-code-monitor-cli-v4.0.0.zip -Algorithm SHA256`），解压后：
 
 ```bash
 node scripts/install-cli-hud.mjs --width 120

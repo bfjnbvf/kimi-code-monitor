@@ -17,7 +17,6 @@ async function importLocal(candidates) {
 
 const { managePet, petHome } = await importLocal([
   path.join(HERE, 'pet-manager.mjs'),
-  path.resolve(HERE, '../../skill/scripts/pet-manager.mjs'),
 ]);
 const { findClientApp, distDirOf } = await importLocal([
   path.join(HERE, 'client-app.mjs'),
@@ -209,7 +208,7 @@ async function main() {
   let result;
   if (action === 'status') result = await status(app);
   else if (action === 'install' || action === 'repair') {
-    if (fs.existsSync(home)) await managePet('repair', '', options(app));
+    await managePet('repair', '', options(app));
     result = await status(app);
   } else if (action === 'enable') {
     const current = await managePet('enable', '', options(app));

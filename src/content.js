@@ -73,7 +73,7 @@ import {
   repaintBookmarkStars,
   refreshBookmarksLocale
 } from './content/bookmarks.js';
-import { initSessionTidy } from './content/session-tidy.js';
+import { initSessionTidy, disposeSessionTidy } from './content/session-tidy.js';
 import { syncLocaleFromPage } from './i18n.js';
 import { allowSensitiveLocalData } from './content/data-boundary.js';
 
@@ -359,6 +359,7 @@ function dispose() {
   externalTimer = null;
   disposeRender();
   disposeUsageDaily();
+  disposeSessionTidy();
   disposeBookmarks();
   if (routeTimer) clearTimeout(routeTimer);
   // 扩展重载后 Chrome 不会自动重新注入 content script，

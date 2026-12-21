@@ -1,4 +1,4 @@
-// 统一 SHA256SUMS 清单：完整发行固定 8 个 ZIP（4 主资产 + 4 组件包），单步重打不丢其他条目。
+// 统一 SHA256SUMS 清单：完整发行固定 9 个 ZIP（4 主资产 + 5 组件包），单步重打不丢其他条目。
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,6 +34,7 @@ export function componentReleaseAssets(root) {
     `releases/panel/kcm-panel-v${version}.zip`,
     `releases/pet/kcm-pet-v${readComponentVersion(root, 'pet')}.zip`,
     `releases/preview/kcm-preview-v${readComponentVersion(root, 'preview')}.zip`,
+    `releases/search/kcm-search-v${readComponentVersion(root, 'search')}.zip`,
   ];
 }
 
@@ -144,7 +145,7 @@ export function verifySha256Sums({ root, requireComplete = true } = {}) {
         ...missing.map((file) => `缺少 ${file}`),
         ...extra.map((file) => `多余 ${file}`),
       ];
-      throw new Error(`SHA256SUMS 未完整覆盖当前 8 个发行资产：${details.join('；')}`);
+      throw new Error(`SHA256SUMS 未完整覆盖当前 ${expected.length} 个发行资产：${details.join('；')}`);
     }
   }
 

@@ -8,8 +8,6 @@ export const REGISTRY_SCHEMA_VERSION = 1;
 
 const COMPONENT_ID_RE = /^[a-z][a-z0-9-]*$/;
 const RESERVED_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
-const RELEASE_TAG_RE = /^(?!.*\.\.)(?!\.)(?!.*\.$)[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const RELEASE_ASSET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$/;
 
 export function isValidComponentId(id) {
   return typeof id === 'string' && COMPONENT_ID_RE.test(id) && !RESERVED_KEYS.has(id);
@@ -73,18 +71,31 @@ function parseRepoPath(value) {
   return repo.pathname.replace(/^\//, '').replace(/\/$/, '');
 }
 
-function hasReleaseAsset(component) {
-  return Boolean(component) && (component.tag !== undefined || component.asset !== undefined);
+function assertRequires(id, requires) {
+  if (!Array.isArray(requires) || requires.some((dep) => !isValidComponentId(dep) || dep === id)) {
+    throw new Error(`${id} requires 无效`);
+  }
 }
 
-function validateReleaseAsset(component, id) {
-  if (!hasReleaseAsset(component)) return;
-  if (typeof component.tag !== 'string' || !RELEASE_TAG_RE.test(component.tag)) {
-    throw new Error(`${id} release tag 无效`);
+function validateComponentUrl(repo, component, id) {
+  if (typeof component.url !== 'string' || !component.url) throw new Error(`${id} 缺少下载地址 url`);
+  let url;
+  try {
+    url = new URL(component.url);
+  } catch {
+    throw new Error(`${id} 下载地址 url 无效`);
   }
-  if (typeof component.asset !== 'string' || !RELEASE_ASSET_RE.test(component.asset) || component.asset.includes('..')) {
-    throw new Error(`${id} release asset 无效`);
+  if (url.protocol !== 'https:' || url.host !== 'raw.githubusercontent.com' || url.username || url.password || url.search || url.hash) {
+    throw new Error(`${id} 下载地址必须指向仓库内发行目录`);
   }
+  const repoPath = parseRepoPath(repo);
+  const prefix = `/${repoPath}/main/`;
+  if (!url.pathname.startsWith(prefix)) throw new Error(`${id} 下载地址必须指向仓库内发行目录`);
+  const relative = url.pathname.slice(prefix.length);
+  if (!relative.startsWith('releases/') || !isSafeRelativePath(relative, { zip: true })) {
+    throw new Error(`${id} 下载地址必须指向仓库内发行目录`);
+  }
+  return url.href;
 }
 
 export function parseRegistry(text) {
@@ -98,11 +109,10 @@ export function parseRegistry(text) {
     assertValidComponentId(id);
     if (!component || typeof component !== 'object' || Array.isArray(component)) throw new Error(`组件记录无效：${id}`);
     compareVersions(component.version, component.version);
-    if (!/^[a-f0-9]{40}$/.test(component.ref || '')) throw new Error(`${id} 缺少完整 commit ref`);
-    if (!isSafeRelativePath(component.payload, { zip: true })) throw new Error(`${id} payload 必须是安全的 ZIP 路径`);
+    validateComponentUrl(registry.repo, component, id);
     if (!/^[a-f0-9]{64}$/.test(component.sha256 || '')) throw new Error(`${id} sha256 无效`);
-    if (!isSafeRelativePath(component.changelog)) throw new Error(`${id} changelog 路径无效`);
-    validateReleaseAsset(component, id);
+    if (typeof component.changelog !== 'string' || !component.changelog.trim()) throw new Error(`${id} changelog 无效`);
+    if (component.requires !== undefined) assertRequires(id, component.requires);
   }
   return registry;
 }
@@ -110,25 +120,22 @@ export function parseRegistry(text) {
 export function packageUrl(registry, id) {
   const component = getComponent(registry?.components, id);
   if (!component) throw new Error(`注册表中不存在组件：${id}`);
-  const repo = parseRepoPath(registry.repo);
-  if (hasReleaseAsset(component)) {
-    validateReleaseAsset(component, id);
-    return `https://github.com/${repo}/releases/download/${component.tag}/${component.asset}`;
-  }
-  if (!/^[a-f0-9]{40}$/.test(component.ref || '') || !isSafeRelativePath(component.payload, { zip: true })) {
-    throw new Error(`${id} 下载信息无效`);
-  }
-  return `https://raw.githubusercontent.com/${repo}/${component.ref}/${component.payload}`;
+  return validateComponentUrl(registry.repo, component, id);
 }
 
-export function changelogUrl(registry, id) {
-  const component = getComponent(registry?.components, id);
-  if (!component) throw new Error(`注册表中不存在组件：${id}`);
-  if (!/^[a-f0-9]{40}$/.test(component.ref || '') || !isSafeRelativePath(component.changelog)) {
-    throw new Error(`${id} changelog 信息无效`);
+export function componentPayloadPath(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('组件下载地址无效');
   }
-  const repo = parseRepoPath(registry.repo);
-  return `https://raw.githubusercontent.com/${repo}/${component.ref}/${component.changelog}`;
+  const marker = '/main/';
+  const index = parsed.pathname.indexOf(marker);
+  if (index < 0) throw new Error('组件下载地址必须指向仓库内发行目录');
+  const relative = parsed.pathname.slice(index + marker.length);
+  if (!isSafeRelativePath(relative, { zip: true })) throw new Error('组件下载地址路径无效');
+  return relative;
 }
 
 export function componentStatus(local, remote) {
@@ -141,15 +148,21 @@ export function decideComponents(registry, installed) {
   const result = {};
   for (const [id, remote] of Object.entries(registry.components)) {
     assertValidComponentId(id);
-    const local = readOwn(installed?.components, id);
-    const status = componentStatus(local, remote);
-    setOwn(result, id, {
+    const record = readOwn(installed?.components, id);
+    const declined = record?.status === 'declined';
+    const installedRecord = record && !declined ? record : null;
+    const status = installedRecord
+      ? componentStatus(installedRecord, remote)
+      : (declined && record.version === remote.version ? 'declined' : 'not-installed');
+    const entry = {
       status,
-      local: local?.version || null,
+      local: installedRecord?.version || null,
       remote: remote.version,
-      enabled: local?.enabled ?? null,
-      action: local && status === 'update' ? 'update' : null,
-    });
+      enabled: installedRecord ? installedRecord.status === 'enabled' : null,
+      action: installedRecord && status === 'update' ? 'update' : null,
+    };
+    if (Array.isArray(remote.requires)) entry.requires = [...remote.requires];
+    setOwn(result, id, entry);
   }
   return result;
 }
@@ -159,22 +172,25 @@ export function installedPath(home = '') {
   return path.join(root, 'kcm', 'installed.json');
 }
 
+export const INSTALLED_SCHEMA_VERSION = 2;
+const COMPONENT_STATES = new Set(['enabled', 'disabled', 'declined']);
+
 function validateInstalled(value) {
-  if (value?.schemaVersion !== 1 || !value.components || typeof value.components !== 'object' || Array.isArray(value.components)) {
+  if (value?.schemaVersion !== INSTALLED_SCHEMA_VERSION || !value.components || typeof value.components !== 'object' || Array.isArray(value.components)) {
     throw new Error('本地 installed.json 格式无效');
   }
   for (const [id, record] of Object.entries(value.components)) {
     assertValidComponentId(id);
     if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error(`本地组件记录无效：${id}`);
     compareVersions(record.version, record.version);
-    if (typeof record.enabled !== 'boolean') throw new Error(`本地组件开关无效：${id}`);
+    if (!COMPONENT_STATES.has(record.status)) throw new Error(`本地组件状态无效：${id}`);
   }
   return value;
 }
 
 export function readInstalled(home = '') {
   const file = installedPath(home);
-  if (!fs.existsSync(file)) return { schemaVersion: 1, components: {} };
+  if (!fs.existsSync(file)) return { schemaVersion: INSTALLED_SCHEMA_VERSION, components: {} };
   return validateInstalled(JSON.parse(fs.readFileSync(file, 'utf8')));
 }
 
@@ -237,9 +253,7 @@ function readZipEntryModes(buffer) {
 function validateManifest(manifest) {
   assertValidComponentId(manifest?.id);
   compareVersions(manifest.version, manifest.version);
-  if (manifest.defaultEnabled !== undefined && typeof manifest.defaultEnabled !== 'boolean') {
-    throw new Error('组件包 defaultEnabled 必须是布尔值');
-  }
+  if (manifest.requires !== undefined) assertRequires(manifest.id, manifest.requires);
   const adapter = manifest.adapter;
   if (!adapter || typeof adapter !== 'object' || Array.isArray(adapter) || typeof adapter.entry !== 'string' || !adapter.entry) {
     throw new Error('组件包 component.json 不完整');

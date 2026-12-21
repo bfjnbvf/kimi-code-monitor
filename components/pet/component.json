@@ -7,7 +7,9 @@
     "runtime": "node",
     "entry": "adapter.mjs"
   },
-  "defaultEnabled": false,
+  "requires": [
+    "panel"
+  ],
   "bundledWith": "panel",
   "uninstall": "assets-only"
 }

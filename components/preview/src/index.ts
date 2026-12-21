@@ -1,4 +1,7 @@
 import {
+  assertDocumentPreviewAllowed,
+  confirmLargeFile,
+  DocumentSizeError,
   getCachedBytes,
   installFetchInterceptor,
   loadBytes,
@@ -33,6 +36,7 @@ interface RenderedState {
   filePath: string;
   kind: RendererKind;
   bytesRef?: Uint8Array;
+  currentHash?: string;
   host: HTMLElement;
   hiddenNodes: Array<{ el: HTMLElement; display: string }>;
   dock?: PreviewDock;
@@ -72,8 +76,8 @@ function injectStyles() {
   document.head.appendChild(style);
 }
 
-const CONTENT_EXCLUDE_SELECTOR = ".fp-body, .kfp-docx-body, .kfp-dock, [data-panel-content]";
-const HEADER_SELECTORS = [".panel-file-head", ".panel-file-header", ".fp-head", ".fp-header", ".panel-tab-title"];
+const CONTENT_EXCLUDE_SELECTOR = ".fp-body, .kfp-docx-body, .kfp-dock, [data-panel-content], .file-tree";
+const HEADER_SELECTORS = [".panel-file-head", ".panel-file-header", ".fp-head", ".fp-header", ".panel-tab-title", ".ui-panel-header"];
 
 function isInsideExcluded(el: Element): boolean {
   try {
@@ -122,7 +126,29 @@ function findSupportedPathInPanel(panel: HTMLElement): string | null {
 }
 
 function findBodyContainer(panel: HTMLElement): HTMLElement | null {
-  return panel.querySelector<HTMLElement>(".fp-body");
+  for (const candidate of Array.from(panel.querySelectorAll<HTMLElement>(".fp-body"))) {
+    if (!candidate.classList.contains(HOST_CLASS)) return candidate;
+  }
+  // 原生读取大文件失败时只显示 .fp-empty.fp-error，没有 .fp-body；这种错误态也由本组件接管。
+  const content = panel.querySelector<HTMLElement>(".fp-content");
+  if (!content) return null;
+  for (const child of Array.from(content.children)) {
+    if (child instanceof HTMLElement && child.matches(".fp-empty.fp-error")) return child;
+  }
+  return null;
+}
+
+function hideNativeStates(state: RenderedState) {
+  const content = state.host.parentElement;
+  if (!content) return;
+  for (const child of Array.from(content.children)) {
+    if (!(child instanceof HTMLElement) || child === state.host) continue;
+    if (!child.matches(".fp-body, .fp-empty.fp-error")) continue;
+    if (!state.hiddenNodes.some((item) => item.el === child)) {
+      state.hiddenNodes.push({ el: child, display: child.style.display });
+    }
+    if (child.style.display !== "none") child.style.display = "none";
+  }
 }
 
 function clearPanel(panel: HTMLElement) {
@@ -173,6 +199,38 @@ function showStatusError(container: HTMLElement, message: string, retry?: () => 
   container.appendChild(status);
 }
 
+function showDocumentSizePrompt(state: RenderedState, error: DocumentSizeError, panel: HTMLElement) {
+  const size = `${(error.size / (1024 * 1024)).toFixed(1)} MB`;
+  const status = document.createElement("div");
+  status.className = "kfp-status";
+  status.dataset.kind = "error";
+  const text = document.createElement("span");
+  text.textContent = t(error.requiresConfirmation ? "largeDocumentConfirm" : "largeDocumentBlocked", { size });
+  status.appendChild(text);
+  if (error.requiresConfirmation) {
+    const preview = document.createElement("button");
+    preview.type = "button";
+    preview.className = "kfp-retry";
+    preview.textContent = t("previewAnyway");
+    preview.addEventListener("click", () => {
+      confirmLargeFile(state.filePath);
+      retryPanel(panel, state.filePath, state.kind);
+    });
+    status.appendChild(preview);
+  }
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "kfp-retry";
+  open.textContent = t("openInDefaultApp");
+  open.addEventListener("click", () => {
+    void openWithApp("system", state.filePath).then((result) => {
+      if (!result.ok) showToast(state, result.error ? t("openFailedDetail", { msg: result.error }) : t("openFailed"));
+    });
+  });
+  status.appendChild(open);
+  state.host.replaceChildren(status);
+}
+
 function showToast(state: RenderedState, message: string) {
   if (!state.host.isConnected) return;
   const previous = state.host.querySelector<HTMLElement>(".kfp-toast");
@@ -221,13 +279,16 @@ async function handleRefresh(state: RenderedState) {
     state.failed = false;
     state.failedBytes = undefined;
     state.diffResult = undefined;
-    if (state.kind === "docx") await saveSnapshot(state.filePath, bytes);
+    if (state.kind === "docx") {
+      state.currentHash = await digestHex(bytes);
+      await saveSnapshot(state.filePath, bytes);
+    }
     if (state.renderSeq !== seq || !state.host.isConnected) return;
     content = freshContent(state);
     await RENDERERS[state.kind]({ filePath: state.filePath, bytes, host: content });
     if (state.renderSeq !== seq || !content.isConnected) return;
     state.host.scrollTop = scrollTop;
-    state.dock?.setState({ diffActive: false });
+    state.dock?.setState({ diffActive: false, currentHash: state.currentHash });
   } catch (error) {
     if (state.renderSeq !== seq || !state.host.isConnected) return;
     const message = t("actionFailed", { msg: errorMessage(error) });
@@ -250,6 +311,7 @@ async function runDiff(state: RenderedState, baseBytes: Uint8Array, baseTime: nu
     const latest = await refreshBytes(state.filePath);
     if (state.renderSeq !== seq || !content.isConnected) return;
     state.bytesRef = latest;
+    if (state.kind === "docx") state.currentHash = await digestHex(latest);
     const currentName = (state.filePath.split("/").pop() ?? t("docFallback")).replace(/\.docx$/i, "");
     const exportFileName = `${currentName}${t("redlineSuffix")}`;
     const result = await renderDocxDiff({
@@ -263,6 +325,7 @@ async function runDiff(state: RenderedState, baseBytes: Uint8Array, baseTime: nu
     const identical = result.insCount === 0 && result.delCount === 0;
     state.dock?.setState({
       diffActive: true,
+      currentHash: state.currentHash,
       diffLabel: identical ? t("diffIdentical", { label: baseLabel }) : t("diffCurrent", { label: baseLabel }),
       diffIns: result.insCount,
       diffDel: result.delCount,
@@ -307,6 +370,7 @@ function pickLocalFile(state: RenderedState) {
       try {
         if (file) {
           const bytes = new Uint8Array(await file.arrayBuffer());
+          assertDocumentPreviewAllowed(bytes.byteLength, state.filePath, true);
           await runDiff(state, bytes, file.lastModified || Date.now(), file.name);
         }
       } catch (error) {
@@ -324,10 +388,10 @@ function pickLocalFile(state: RenderedState) {
 async function quickCompare(state: RenderedState) {
   try {
     const list = await listSnapshots(state.filePath);
-    const currentHash = state.bytesRef ? await digestHex(state.bytesRef) : "";
+    const currentHash = state.bytesRef ? await digestHex(state.bytesRef) : (state.currentHash ?? "");
     const latest = list.find((item) => item.hash !== currentHash);
     if (!latest) {
-      pickLocalFile(state);
+      await state.dock?.showHistoryPopover();
       return;
     }
     const bytes = await loadSnapshotBytes(latest.id);
@@ -354,6 +418,7 @@ function positionDock(state: RenderedState, panel: HTMLElement) {
   const centerX = hostRect.left - panelRect.left + hostRect.width / 2;
   state.dock.element.style.left = `${centerX}px`;
   state.dock.element.style.maxWidth = `${Math.max(180, hostRect.width - 24)}px`;
+  state.dock.fit();
 }
 
 function applyZoom(state: RenderedState, mode: ZoomMode | null) {
@@ -411,10 +476,12 @@ function makeDockHandlers(state: RenderedState): DockHandlers {
     },
     onOpenExternal: () => {
       void openWithApp("system", state.filePath)
-        .then((ok) => {
-          if (!ok) showToast(state, t("openFailed"));
+        .then((result) => {
+          if (!result.ok) {
+            showToast(state, result.error ? t("openFailedDetail", { msg: result.error }) : t("openFailed"));
+          }
         })
-        .catch(() => showToast(state, t("openFailed")));
+        .catch((error) => showToast(state, t("openFailedDetail", { msg: errorMessage(error) })));
     },
     onZoomIn: () => {
       cancelWheelZoom(state);
@@ -477,6 +544,7 @@ function setupDock(state: RenderedState, panel: HTMLElement) {
   const dockState = {
     kind: state.kind,
     filePath: state.filePath,
+    currentHash: state.currentHash,
     diffActive: false,
     zoomLabel: `${Math.round((state.currentScale ?? 1) * 100)}%`,
     zoomMode: getDocxZoomMode(state.host),
@@ -515,7 +583,13 @@ async function mountPreview(panel: HTMLElement, filePath: string, kind: Renderer
     cachedBytes !== undefined &&
     existing.bytesRef !== undefined &&
     cachedBytes !== existing.bytesRef;
-  if (existing?.filePath === filePath && existing.host.dataset.state !== "error" && !hasNewContent) {
+  if (
+    existing?.filePath === filePath &&
+    existing.host.isConnected &&
+    existing.host.dataset.state !== "error" &&
+    !hasNewContent
+  ) {
+    hideNativeStates(existing);
     return;
   }
 
@@ -561,14 +635,17 @@ async function mountPreview(panel: HTMLElement, filePath: string, kind: Renderer
   renderedPanels.set(panel, state);
   if (preservedDock) {
     preservedDock.element.style.display = "none";
-    preservedDock.update({ kind, filePath: state.filePath, diffActive: false }, makeDockHandlers(state));
+    preservedDock.update({ kind, filePath: state.filePath, currentHash: state.currentHash, diffActive: false }, makeDockHandlers(state));
   }
 
   try {
     const bytes = kind === "media" ? new Uint8Array() : cachedBytes ?? (await loadBytes(filePath));
     if (renderedPanels.get(panel) !== state) return;
     state.bytesRef = bytes;
-    if (kind === "docx") await saveSnapshot(filePath, bytes);
+    if (kind === "docx") {
+      state.currentHash = await digestHex(bytes);
+      await saveSnapshot(filePath, bytes);
+    }
     if (renderedPanels.get(panel) !== state || !host.isConnected) return;
 
     const content = document.createElement("div");
@@ -587,9 +664,12 @@ async function mountPreview(panel: HTMLElement, filePath: string, kind: Renderer
     state.failed = true;
     state.failedBytes = kind === "media" ? undefined : getCachedBytes(filePath);
     host.dataset.state = "error";
-    showStatusError(host, t("previewFailed", { msg: errorMessage(error) }), () => {
-      retryPanel(panel, filePath, kind);
-    });
+    if (error instanceof DocumentSizeError) showDocumentSizePrompt(state, error, panel);
+    else {
+      showStatusError(host, t("previewFailed", { msg: errorMessage(error) }), () => {
+        retryPanel(panel, filePath, kind);
+      });
+    }
     for (const { el } of hiddenNodes) el.style.display = "";
   }
 }

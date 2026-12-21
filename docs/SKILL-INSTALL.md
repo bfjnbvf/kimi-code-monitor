@@ -1,53 +1,92 @@
-# kimi-code-monitor 技能安装说明
+# kimi-code-monitor 技能安装说明（Agent 执行版）
 
-## 概述
+> **本文件是写给 Agent（例如 Kimi）执行的操作说明，不是给用户阅读的手册。** 用户通常会把本文件地址发给 Agent，由 Agent 按以下步骤操作并在完成后向用户汇报。
 
-kimi-code-monitor 是 Kimi Code 桌面客户端监控面板的运维技能：安装 / 重装 / 卸载、更新检查、外部自检、供应商余额排查（外部账户自动跟随客户端配置，无需用户提供 key）。本文是安装该技能的操作手册；技能装好后，面板的安装与运维一律按技能包内 `SKILL.md` 及其 `references/` 执行，不要在本文里找面板步骤。
+目标：在当前机器上安装 kimi-code-monitor 管理技能，并默认继续安装用量监控面板。技能包只包含管理技能本体和插件说明文档，不包含面板、宠物、文件预览或全文搜索的程序文件；这些组件都由技能在需要时按注册表地址下载。
 
-## 适用场景（先判断，避免重复劳动）
+## 安装前确认
 
-- **本机尚未安装该技能** → 走第一节安装，装好启用后按技能指示继续（面板安装等）。
-- **已安装**（`~/.kimi-code/skills/kimi-code-monitor/` 在场）→ **不要重装**，直接按技能内 `references/update.md` 做更新检查；无新版就直接进行用户要求的事。
-- **技能安装本身无需征求用户同意**；面板安装前的同意确认按技能 `references/install.md` 执行，不要重复询问。
-- 任何一步失败：**停止、原样上报**，不要自由发挥尝试其他修改。
+1. 确认本机已安装 Kimi Code 桌面客户端；客户端不在默认位置时记下客户端目录，后续安装面板时传入。
+2. 检查本机是否已经安装 Kimi Code Monitor 技能：检查实际使用的技能目录（默认 `~/.kimi-code/skills/kimi-code-monitor/`；若环境设置了 `KIMI_CODE_HOME` 或客户端使用了其他技能目录，以实际目录为准）。**如已安装，先向用户确认是否需要覆盖安装**，不要在未确认时直接覆盖。
+3. 本流程代表用户希望安装面板：在技能文件就位后，Agent 默认继续安装面板，不需要再询问用户是否安装面板。宠物、文件预览和全文搜索不在本次默认安装范围内，由用户之后主动提出。
 
-## 一、安装技能
+## 安装步骤
 
-1. 下载技能包（GitHub Release 版本化资产；版本号见包内 `MAINTENANCE.md`）：
+### 1. 下载技能包并校验
 
-   ```text
-   https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/kimi-code-monitor-skill-v3.9.0.zip
-   ```
+下载当前版本的技能包（版本 `4.0.0`）：
 
-   下载同 Release 的 `SHA256SUMS`，核对清单中 `kimi-code-monitor-skill-v3.9.0.zip` 对应行的 SHA-256（macOS：`shasum -a 256 /tmp/kcm-skill.zip`；Windows：`Get-FileHash "$env:TEMP\kcm-skill.zip" -Algorithm SHA256`）。`SHA256SUMS` 同时列出四个主资产与 `releases/` 下全部组件 ZIP，只需比对自己下载的文件；页面 URL 里的短哈希不能替代 SHA-256 校验。
+```text
+https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill/kcm-skill-v4.0.0.zip
+```
 
-2. 解压到 Kimi Code 技能目录（包内顶层即 `kimi-code-monitor/` 目录，**勿再套一层**）：
+下载后计算 SHA-256，并与仓库 `releases/registry.json` 中 `skill` 条目的 `sha256` 核对（也可使用过渡 Release 的 `SHA256SUMS`）：
 
-   ```bash
-   # macOS / Linux
-   curl -fsSL -o /tmp/kcm-skill.zip "https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/kimi-code-monitor-skill-v3.9.0.zip" \
-     && mkdir -p ~/.kimi-code/skills \
-     && unzip -o /tmp/kcm-skill.zip -d ~/.kimi-code/skills/
-   ```
+```bash
+# macOS / Linux
+shasum -a 256 /tmp/kcm-skill.zip
+```
 
-   ```powershell
-   # Windows（PowerShell）
-   Invoke-WebRequest -Uri "https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/kimi-code-monitor-skill-v3.9.0.zip" -OutFile "$env:TEMP\kcm-skill.zip"
-   Expand-Archive -Path "$env:TEMP\kcm-skill.zip" -DestinationPath "$env:USERPROFILE\.kimi-code\skills\" -Force
-   ```
+```powershell
+# Windows（PowerShell）
+Get-FileHash "$env:TEMP\kcm-skill.zip" -Algorithm SHA256
+```
 
-3. 验证：`~/.kimi-code/skills/kimi-code-monitor/SKILL.md` 存在，包内 `MAINTENANCE.md` 顶部的 `skill-version` 与 `patch-version` 对应本次下载的 Release 版本，且 `skill-version` 与远端最新说明书一致；不一致则停止并报告（Windows 为 `%USERPROFILE%\.kimi-code\skills\kimi-code-monitor\SKILL.md`）。
-4. 启用：新开会话或重启 Kimi Code 客户端后技能生效；之后严格按包内 `SKILL.md` 执行。
+校验不一致时停止并报告，不要继续解压或覆盖。
 
-⚠️ 三个坑：
+### 2. 解压到实际技能目录
 
-- **解压目标必须是技能目录本身**。解压到别处、或让技能目录外面再套一层（`skills/kimi-code-monitor/kimi-code-monitor/`），技能都不会被识别。
-- **面板安装零前提**：安装入口（`install.sh` / `install.cmd`）优先借客户端自带的 Node（Electron 内置），不需要用户装 Node。技能脚本（doctor / refresh-stats / client-providers）仍是 Node 脚本：有系统 node 就 `node xxx.mjs`，没有则用客户端的（`ELECTRON_RUN_AS_NODE=1 "<客户端>/Contents/MacOS/Kimi Code" xxx.mjs`）。
-- **不要直接复制仓库里的 `skill/` 或 `skill/scripts/` 到技能目录**：源码脚本需要在打包时内联仓库依赖，直接复制会出现 `ERR_MODULE_NOT_FOUND`；始终使用 Release 中的自包含技能包。
-- **技能包 URL 返回 404**（发版间隙或网络拦截）→ 停止并报告，稍后从同一官方地址重试，不要改用其他来源的包。
+技能包顶层目录名为 `kimi-code-monitor/`，直接解压到当前 Kimi Code 使用的技能目录的父目录，不要多套一层。默认技能目录是 `~/.kimi-code/skills/`；`KIMI_CODE_HOME` 存在时使用 `$KIMI_CODE_HOME/skills/`。
 
-## 二、接下来做什么
+macOS / Linux：
 
-技能就位后，按用户请求继续：安装面板、重装、自检、供应商余额排查等，全部按 `~/.kimi-code/skills/kimi-code-monitor/SKILL.md` 及其 `references/` 执行——入口是 `references/install.md`（含装面板前的环境预检与用户同意确认）。
+```bash
+SKILLS_DIR="${KIMI_CODE_HOME:-$HOME/.kimi-code}/skills"
+mkdir -p "$SKILLS_DIR"
+curl -fsSL -o /tmp/kcm-skill.zip "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill/kcm-skill-v4.0.0.zip"
+unzip -o /tmp/kcm-skill.zip -d "$SKILLS_DIR/"
+```
 
-下载技能包失败（网络不通）时不要硬试、不要换其它来源：直接告诉用户「网络错误，请稍后重试」，稍后从同一 Release 地址重新下载。
+Windows（PowerShell）：
+
+```powershell
+$kimiHome = if ($env:KIMI_CODE_HOME) { $env:KIMI_CODE_HOME } else { Join-Path $env:USERPROFILE ".kimi-code" }
+$skillsDir = Join-Path $kimiHome "skills"
+New-Item -ItemType Directory -Force $skillsDir | Out-Null
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill/kcm-skill-v4.0.0.zip" -OutFile "$env:TEMP\kcm-skill.zip"
+Expand-Archive -Path "$env:TEMP\kcm-skill.zip" -DestinationPath $skillsDir -Force
+```
+
+### 3. 校验安装结果
+
+确认技能目录中存在：
+
+- `kimi-code-monitor/SKILL.md`
+- `kimi-code-monitor/component.json`，其中 `version` 为 `15.0`
+- `kimi-code-monitor/references/`
+- `kimi-code-monitor/scripts/`
+
+确认没有出现 `kimi-code-monitor/kimi-code-monitor/` 这种多套一层的目录。
+
+技能文件就位后，Agent 直接读取已安装的 `<技能目录>/SKILL.md` 及其引用文档继续执行即可，不需要用户手动启用或新开会话。
+
+### 4. 默认继续安装面板
+
+读取已安装技能中的 `references/install.md`，按其中的环境预检、权限和验证流程安装面板（核心命令是 `kcmctl.mjs install panel --app <客户端目录>`）。用户通过本文件发起安装即表示希望安装面板，不需要再次确认是否安装面板。
+
+安装完成后：
+
+- 按技能文档运行 `doctor.mjs` 和 `kcmctl.mjs status` 确认面板及实际版本；
+- 提醒用户重载客户端（macOS `Cmd+R`，Windows `Ctrl+R`）；
+- 向用户简短汇报技能与面板的安装结果、版本和当前状态。
+
+面板已安装的情况下，如果用户想继续使用其他组件，可以在后续对话中提出安装（`preview` 与 `search` 可独立安装，`pet` 依赖 `panel`）；本次安装流程不会自动安装它们。
+
+## 注意事项
+
+- **只从本仓库发行目录下载**：技能包地址为仓库 `releases/skill/kcm-skill-v4.0.0.zip`；不要使用其他来源的包。
+- **不要直接复制仓库源码中的 `skill/` 目录**：技能脚本需要在打包时内联依赖，直接复制会导致脚本无法运行。
+- **解压目录不要多套一层**：最终必须是 `<技能目录>/kimi-code-monitor/SKILL.md`。
+- **覆盖安装前必须征得用户同意**：检测到已有技能目录时先询问，不要直接覆盖。
+- **网络失败不要更换来源**：稍后重试同一地址；已有技能的情况下可直接使用技能内的更新流程。
+- **旧版技能升级**：如果本机是 14.x 旧技能且用户不想覆盖安装，可让旧技能按自身更新流程升级到本版；新版首次运行会迁移已有面板与宠物状态，不会删除素材或统计数据。

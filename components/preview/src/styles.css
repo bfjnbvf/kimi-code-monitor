@@ -343,6 +343,28 @@
   height: 15px;
 }
 
+.kfp-dock.is-compact {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.kfp-dock.is-compact .kfp-dock-label {
+  display: none;
+}
+
+.kfp-dock.is-compact .kfp-dock-btn.ui-button {
+  padding: 0 6px;
+}
+
+.kfp-dock.is-compact .kfp-dock-zoom .kfp-dock-btn {
+  padding: 0 4px !important;
+}
+
+.kfp-dock.is-compact .kfp-dock-zoom .kfp-dock-btn.kfp-dock-zoom-label {
+  min-width: 36px;
+  padding: 0 2px !important;
+}
+
 .kfp-dock-split {
   display: inline-flex;
   align-items: center;

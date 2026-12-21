@@ -1,4 +1,4 @@
-// 组件暂存目录统一构建：技能包内嵌适配器与独立组件 ZIP 共用同一套文件布局。
+// 组件暂存目录统一构建：独立组件 ZIP 使用同一套文件布局。
 import fs from 'node:fs';
 import path from 'node:path';
 import { build } from 'esbuild';
@@ -91,7 +91,7 @@ export async function stagePet({ root, destination }) {
   copyFile(path.join(root, 'src', 'client-app.mjs'), path.join(destination, 'client-app.mjs'));
   await build({
     absWorkingDir: root,
-    entryPoints: [path.join(root, 'skill', 'scripts', 'pet-manager.mjs')],
+    entryPoints: [path.join(root, 'components', 'pet', 'pet-manager.mjs')],
     bundle: true,
     format: 'esm',
     platform: 'node',
@@ -112,5 +112,25 @@ export async function stagePreview({ root, destination, previewArtifact }) {
   copyFile(path.join(root, 'src', 'client-app.mjs'), path.join(destination, 'client-app.mjs'));
   fs.writeFileSync(path.join(destination, 'kfp.js'), artifact.kfp);
   fs.cpSync(artifact.wasmDir, path.join(destination, 'wasm'), { recursive: true });
+  return destination;
+}
+
+export async function stageSearch({ root, destination }) {
+  const source = path.join(root, 'components', 'search');
+  fs.mkdirSync(destination, { recursive: true });
+  for (const name of [
+    'component.json',
+    'adapter.py',
+    'install.py',
+    'service.py',
+    'supervisor.py',
+    'search_sessions_probe.py',
+    'process_utils.py',
+    'ensure.py',
+  ]) {
+    copyFile(path.join(source, name), path.join(destination, name));
+  }
+  copyFile(path.join(source, 'frontend', 'loader.js'), path.join(destination, 'frontend', 'loader.js'));
+  fs.chmodSync(path.join(destination, 'adapter.py'), 0o755);
   return destination;
 }

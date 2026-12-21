@@ -38,17 +38,18 @@ export async function getCliUsageStatus() {
   };
 }
 
-export async function refreshCliUsage(options = {}) {
+export function refreshCliUsage(options = {}) {
   if (cliUsageScanPromise) return cliUsageScanPromise;
-  if (options?.force !== true) {
-    const stored = await chrome.storage.local.get(KimiCliUsage.STATE_STORAGE_KEY);
-    const lastScannedAt = Date.parse(stored[KimiCliUsage.STATE_STORAGE_KEY]?.lastScannedAt || '');
-    if (Number.isFinite(lastScannedAt) && Date.now() - lastScannedAt < CLI_AUTO_REFRESH_COOLDOWN_MS) {
-      return { ok: true, skipped: true, reason: 'cooldown' };
-    }
-  }
   cliUsageScanProgress = 0;
-  cliUsageScanPromise = (async () => {
+  let promise;
+  promise = (async () => {
+    if (options?.force !== true) {
+      const stored = await chrome.storage.local.get(KimiCliUsage.STATE_STORAGE_KEY);
+      const lastScannedAt = Date.parse(stored[KimiCliUsage.STATE_STORAGE_KEY]?.lastScannedAt || '');
+      if (Number.isFinite(lastScannedAt) && Date.now() - lastScannedAt < CLI_AUTO_REFRESH_COOLDOWN_MS) {
+        return { ok: true, skipped: true, reason: 'cooldown' };
+      }
+    }
     const handle = await KimiCliUsage.getDirectoryHandle().catch(() => null);
     if (!handle) return failure(new Error('尚未连接本地 Kimi CLI'), 'CLI_NOT_CONNECTED');
     const permission = await KimiCliUsage.permissionState(handle);
@@ -125,9 +126,10 @@ export async function refreshCliUsage(options = {}) {
       return failure(error, 'CLI_SCAN_FAILED');
     }
   })().finally(() => {
-    cliUsageScanPromise = null;
+    if (cliUsageScanPromise === promise) cliUsageScanPromise = null;
   });
-  return cliUsageScanPromise;
+  cliUsageScanPromise = promise;
+  return promise;
 }
 
 export async function disconnectCliUsage() {

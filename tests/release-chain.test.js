@@ -22,12 +22,8 @@ import {
   updateSha256Sums,
   verifySha256Sums,
 } from '../scripts/lib/sha256sums.mjs';
-import {
-  normalizeReleaseTag,
-  validateReleaseAsset,
-  releaseAssetUrl,
-} from '../scripts/lib/release-urls.mjs';
 import { ensurePreviewBuilt } from '../scripts/lib/preview.mjs';
+import { recentChangelog } from '../scripts/lib/changelog.mjs';
 import { packWeb, isAllowedWebEntry } from '../scripts/pack-web.mjs';
 import { packCliHud, CLI_EXPECTED_FILES } from '../scripts/pack-cli-hud.mjs';
 import { buildComponents } from '../scripts/build-components.mjs';
@@ -48,7 +44,7 @@ const FIXTURE_FILES = [
   'LICENSE',
   'docs/CLI-HUD.md',
 ];
-const COMPONENT_IDS = ['skill', 'panel', 'pet', 'preview'];
+const COMPONENT_IDS = ['skill', 'panel', 'pet', 'preview', 'search'];
 
 function sabotageSystemZip(dir) {
   const binDir = path.join(dir, '.test-bin');
@@ -98,6 +94,7 @@ async function makeFixture(t, { installPreviewDeps = true } = {}) {
   git(dir, ['init', '-q']);
   git(dir, ['add', '-A']);
   git(dir, ['-c', 'user.email=release@test.local', '-c', 'user.name=release-test', 'commit', '-qm', 'parent source']);
+  git(dir, ['branch', '-M', 'main']);
   return dir;
 }
 
@@ -154,6 +151,18 @@ function listen(server) {
 function closeServer(server) {
   return new Promise((resolve) => server.close(() => resolve()));
 }
+
+test('注册表 changelog 只保留最新 10 个版本，完整历史仍留在组件 CHANGELOG.md', () => {
+  const entries = Array.from({ length: 12 }, (_, index) => `## v${12 - index}.0（2026-12-18）\n\n- 第 ${12 - index} 版`);
+  const full = `# 更新记录\n\n${entries.join('\n\n')}`;
+  const trimmed = recentChangelog(full);
+  assert.equal((trimmed.match(/^## v/gm) || []).length, 10);
+  assert.ok(trimmed.includes('## v12.0'));
+  assert.ok(trimmed.includes('## v3.0'));
+  assert.ok(!trimmed.includes('## v2.0'));
+  assert.ok(trimmed.startsWith('# 更新记录'));
+  assert.equal(recentChangelog('# X\n\n## v1.0（2026-12-18）\n- a').trim(), '# X\n\n## v1.0（2026-12-18）\n- a');
+});
 
 test('Node ZIP：确定性构建、保留可执行权限、排除 .DS_Store，并拒绝损坏与路径穿越', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-zip-test-'));
@@ -338,7 +347,7 @@ test('pack:desktop：不调用系统 zip，桌面补丁包内容完整、install
   assert.equal(fs.existsSync(marker), false);
 });
 
-test('pack:components：无预存技能 ZIP 或 dist-patch 也可独立运行，preview 先构建且与技能包共用同一 kfp.js', async (t) => {
+test('pack:components：无预存技能 ZIP 或 dist-patch 也可独立运行，preview 组件包独立构建 kfp.js，技能包不内嵌插件', async (t) => {
   const dir = await makeFixture(t);
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
   const stalePath = path.join(dir, 'components', 'preview', 'dist', 'kfp.js');
@@ -352,27 +361,31 @@ test('pack:components：无预存技能 ZIP 或 dist-patch 也可独立运行，
   const skillMainZip = path.join(dir, `kimi-code-monitor-skill-v${manifest.version}.zip`);
   const skillComponentZip = path.join(dir, 'releases', 'skill', `kcm-skill-v${manifest.version}.zip`);
   const previewZip = path.join(dir, 'releases', 'preview', `kcm-preview-v${JSON.parse(fs.readFileSync(path.join(dir, 'components/preview/component.json'), 'utf8')).version}.zip`);
-  for (const file of [skillMainZip, skillComponentZip, previewZip]) assert.ok(fs.existsSync(file), file);
+  const searchZip = path.join(dir, 'releases', 'search', `kcm-search-v${JSON.parse(fs.readFileSync(path.join(dir, 'components/search/component.json'), 'utf8')).version}.zip`);
+  for (const file of [skillMainZip, skillComponentZip, previewZip, searchZip]) assert.ok(fs.existsSync(file), file);
 
   const builtKfp = fs.readFileSync(stalePath);
   const skillEntries = readZip(fs.readFileSync(skillComponentZip));
   const previewEntries = readZip(fs.readFileSync(previewZip));
-  assert.ok(skillEntries.get('kimi-code-monitor/adapters/preview/kfp.js').data.equals(builtKfp));
+  const invalidSkillComponents = [...skillEntries.keys()].filter((name) => !name.endsWith('/')
+    && name.startsWith('kimi-code-monitor/components/')
+    && !/^kimi-code-monitor\/components\/[a-z][a-z0-9-]*\/reference\.md$/.test(name));
+  assert.deepEqual(invalidSkillComponents, [], '技能包只允许携带插件 reference 说明文档，不得内嵌插件程序文件');
+  assert.ok(skillEntries.has('kimi-code-monitor/SKILL.md'));
+  assert.ok(skillEntries.has('kimi-code-monitor/components/preview/reference.md'));
+  assert.ok(skillEntries.has('kimi-code-monitor/components/search/reference.md'));
   assert.ok(previewEntries.get('kfp.js').data.equals(builtKfp));
   assert.equal(sha256File(skillMainZip), sha256File(skillComponentZip));
 
   const registryText = fs.readFileSync(path.join(dir, 'releases', 'registry.json'), 'utf8');
-  assert.ok(!registryText.includes('raw.githubusercontent.com'));
+  assert.ok(!registryText.includes('/releases/download/'));
+  assert.ok(registryText.includes('https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/'));
   const registry = parseRegistry(registryText);
-  const head = git(dir, ['rev-parse', 'HEAD']);
-  for (const component of Object.values(registry.components)) {
-    assert.equal(component.ref, head);
-    assert.equal(component.tag, `v${manifest.version}`);
-    assert.equal(component.asset, path.basename(component.payload));
-    assert.equal(
-      releaseAssetUrl(registry.repo, component.tag, component.asset),
-      `https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v${manifest.version}/${component.asset}`,
-    );
+  for (const [id, component] of Object.entries(registry.components)) {
+    assert.match(component.url, new RegExp(`^https://raw\\.githubusercontent\\.com/bfjnbvf/kimi-code-monitor/main/releases/${id}/kcm-${id}-v`));
+    assert.equal(typeof component.changelog, 'string');
+    assert.ok(component.changelog.length > 0);
+    assert.equal(packageUrl(registry, id), component.url);
   }
   assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith('.component-')), []);
 });
@@ -405,7 +418,7 @@ test('pack:components：preview 依赖缺失时触发 npm ci 并构建 kfp.js（
   assert.ok(fs.existsSync(path.join(dir, 'components', 'preview', 'node_modules', 'docxodus', 'dist', 'wasm')));
 });
 
-test('SHA256SUMS：完整打包生成 8 项清单，后续单项重打不覆盖其他条目且清理旧版本', async (t) => {
+test('SHA256SUMS：完整打包生成 9 项清单，后续单项重打不覆盖其他条目且清理旧版本', async (t) => {
   const dir = await makeFixture(t);
   await packWeb({ root: dir });
   await packCliHud({ root: dir });
@@ -417,7 +430,7 @@ test('SHA256SUMS：完整打包生成 8 项清单，后续单项重打不覆盖�
 
   const output = path.join(dir, 'SHA256SUMS');
   const expected = expectedReleaseAssets(dir);
-  assert.equal(expected.length, 8);
+  assert.equal(expected.length, 9);
   const initial = verifySha256Sums({ root: dir });
   assert.deepEqual([...initial.keys()], expected);
   for (const [file, hash] of initial) assert.equal(sha256File(path.join(dir, file)), hash);
@@ -444,34 +457,20 @@ test('SHA256SUMS：完整打包生成 8 项清单，后续单项重打不覆盖�
   assert.throws(() => updateSha256Sums({ root: dir, requireAll: true }), /缺少发行资产/);
 });
 
-test('完整 packRelease：一次产出全部 8 个资产并通过完整 SHA256SUMS 校验', async (t) => {
+test('完整 packRelease：一次产出全部 9 个资产并通过完整 SHA256SUMS 校验', async (t) => {
   const dir = await makeFixture(t);
   const result = await packRelease({ root: dir });
-  assert.equal(result.checksums.size, 8);
+  assert.equal(result.checksums.size, 9);
   assert.deepEqual([...result.checksums.keys()], expectedReleaseAssets(dir));
 });
 
-test('Release tag 与 asset 校验拒绝路径穿越、分隔符与非 ZIP 资产', () => {
-  assert.equal(normalizeReleaseTag('', '3.9.0'), 'v3.9.0');
-  assert.equal(normalizeReleaseTag('v3.9.0-rc.1', '3.9.0'), 'v3.9.0-rc.1');
-  for (const bad of ['../v1', 'a/b', 'a\\b', '.hidden', 'v1.', 'v1..2', 'v1?x', 'v1#x', 'v1%x', '']) {
-    if (bad === '') continue;
-    assert.throws(() => normalizeReleaseTag(bad, '3.9.0'), /非法 Release tag/, bad);
-  }
-  for (const bad of ['../a.zip', 'a/b.zip', 'a.zip.exe', 'a%2fb.zip', 'a..b.zip']) {
-    assert.throws(() => validateReleaseAsset(bad), /非法 Release 资产名/, bad);
-  }
-  assert.throws(() => releaseAssetUrl('https://example.com/bfjnbvf/kimi-code-monitor', 'v3.9.0', 'a.zip'), /GitHub/);
-});
-
-test('模拟 GitHub HTTP(S) 下载 + SHA256：Release 资产可下载校验，绝不指向不存在的父提交且无需发布', async (t) => {
+test('模拟仓库 raw HTTP(S) 下载 + SHA256：注册表地址可直接下载校验，无需 GitHub Release', async (t) => {
   const dir = await makeFixture(t);
   const parentRef = git(dir, ['rev-parse', 'HEAD']);
   for (const id of COMPONENT_IDS) {
     assert.throws(() => git(dir, ['cat-file', '-e', `${parentRef}:releases/${id}/kcm-${id}-v0.0.0.zip`]));
   }
 
-  // 1. 在父提交源码上构建全部资产与 registry.json（ref 记录父提交，仅作溯源）
   await packWeb({ root: dir });
   await packCliHud({ root: dir });
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
@@ -480,53 +479,32 @@ test('模拟 GitHub HTTP(S) 下载 + SHA256：Release 资产可下载校验，�
   updateSha256Sums({ root: dir, requireAll: true });
   const sums = verifySha256Sums({ root: dir });
 
-  // 2. 模拟维护者发布流程：打 tag -> 上传 Release 资产（内存模拟，不访问外网）-> 提交 registry 更新
-  const tag = `v${manifest.version}`;
-  git(dir, ['tag', tag, parentRef]);
-  const releaseAssets = new Map();
-  for (const relative of sums.keys()) {
-    const asset = path.basename(relative);
-    assert.ok(!releaseAssets.has(`${tag}/${asset}`), '同一 tag 下资产名不可重复');
-    releaseAssets.set(`${tag}/${asset}`, fs.readFileSync(path.join(dir, relative)));
-  }
-  git(dir, ['add', 'releases/registry.json']);
-  git(dir, ['-c', 'user.email=release@test.local', '-c', 'user.name=release-test', 'commit', '-qm', 'registry update']);
+  // 模拟发布：把注册表与 releases/ 下的组件 ZIP 一并提交到 main
+  git(dir, ['add', 'releases']);
+  git(dir, ['-c', 'user.email=release@test.local', '-c', 'user.name=release-test', 'commit', '-qm', 'release assets and registry']);
   const registryCommit = git(dir, ['rev-parse', 'HEAD']);
   assert.notEqual(registryCommit, parentRef);
+  assert.equal(git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), 'main');
 
-  // 3. 本地模拟 GitHub：Release 下载走资产库；raw 下载严格按 git 提交树取文件
   const requestLog = [];
   const githubHandler = (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     requestLog.push(url.pathname);
-    const releaseMatch = /^\/bfjnbvf\/kimi-code-monitor\/releases\/download\/([^/]+)\/([^/]+)$/.exec(url.pathname);
-    if (releaseMatch) {
-      const key = `${releaseMatch[1]}/${releaseMatch[2]}`;
+    const rawMatch = /^\/raw\/bfjnbvf\/kimi-code-monitor\/main\/(.+)$/.exec(url.pathname);
+    if (rawMatch) {
       if (url.searchParams.get('tamper') === '1') {
         res.writeHead(200);
         res.end(Buffer.from('tampered payload'));
         return;
       }
-      const bytes = releaseAssets.get(key);
-      if (!bytes) {
-        res.writeHead(404);
-        res.end('release asset not found');
-        return;
-      }
-      res.writeHead(200, { 'content-length': bytes.length });
-      res.end(bytes);
-      return;
-    }
-    const rawMatch = /^\/raw\/bfjnbvf\/kimi-code-monitor\/([^/]+)\/(.+)$/.exec(url.pathname);
-    if (rawMatch) {
-      const [, ref, filePath] = rawMatch;
+      const filePath = rawMatch[1];
       try {
-        const bytes = execFileSync('git', ['show', `${ref}:${filePath}`], { cwd: dir, maxBuffer: 64 * 1024 * 1024 });
+        const bytes = execFileSync('git', ['show', `main:${filePath}`], { cwd: dir, maxBuffer: 64 * 1024 * 1024 });
         res.writeHead(200);
         res.end(bytes);
       } catch {
         res.writeHead(404);
-        res.end('not in commit');
+        res.end('not in main');
       }
       return;
     }
@@ -548,43 +526,29 @@ test('模拟 GitHub HTTP(S) 下载 + SHA256：Release 资产可下载校验，�
     fs.rmSync(tlsDir, { recursive: true, force: true });
   });
 
-  // 模拟 fetch：把 https://github.com 与 raw.githubusercontent.com 映射到本地模拟服务，走真实 TCP HTTP
   const mockFetch = async (input) => {
     const original = new URL(String(input));
-    const isRaw = original.hostname === 'raw.githubusercontent.com';
-    const localPath = isRaw ? `/raw${original.pathname}` : original.pathname;
-    const response = await fetch(`http://127.0.0.1:${httpPort}${localPath}${original.search}`);
+    assert.equal(original.hostname, 'raw.githubusercontent.com');
+    const response = await fetch(`http://127.0.0.1:${httpPort}/raw${original.pathname}${original.search}`);
     return response;
   };
 
   for (const [id, component] of Object.entries(registry.components)) {
-    assert.equal(component.ref, parentRef);
-    const downloadUrl = releaseAssetUrl(registry.repo, component.tag, component.asset);
-    assert.ok(downloadUrl.startsWith(`https://github.com/bfjnbvf/kimi-code-monitor/releases/download/${tag}/`));
-    assert.ok(!downloadUrl.includes(parentRef));
+    assert.ok(component.url.startsWith(`https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/${id}/`));
+    assert.ok(component.url.endsWith('.zip'));
+    assert.equal(packageUrl(registry, id), component.url);
 
-    // core-worker 合并后 packageUrl 应与本模块推导完全一致；合并前保持向后兼容
-    const resolved = packageUrl(registry, id);
-    if (resolved.includes('/releases/download/')) assert.equal(resolved, downloadUrl);
-
-    // 旧方案：父提交 raw 地址必然 404，证明不能再用 commit ref 下载未提交 ZIP
-    const legacyUrl = `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/${component.ref}/${component.payload}`;
-    const legacyResponse = await mockFetch(legacyUrl);
-    assert.equal(legacyResponse.status, 404, `${id} 父提交不应包含新构建 ZIP`);
-
-    // 新方案：不可变 Release 资产真实 HTTP 下载，SHA256 同时匹配 registry 与 SHA256SUMS
-    const response = await mockFetch(downloadUrl);
+    const response = await mockFetch(component.url);
     assert.equal(response.status, 200);
     const bytes = Buffer.from(await response.arrayBuffer());
     assert.equal(sha256(bytes), component.sha256);
-    assert.equal(sums.get(component.payload), component.sha256);
+    const relative = new URL(component.url).pathname.split('/main/')[1];
+    assert.equal(sums.get(relative), component.sha256);
 
-    // 篡改资产必须被 SHA256 校验拒绝
-    const tampered = await mockFetch(`${downloadUrl}?tamper=1`);
+    const tampered = await mockFetch(`${component.url}?tamper=1`);
     assert.notEqual(sha256(Buffer.from(await tampered.arrayBuffer())), component.sha256);
   }
 
-  // 4. 真实 TLS HTTPS 下载（子进程 NODE_EXTRA_CA_CERTS 信任临时自签 CA，走 https.createServer）
   const httpsScript = `
     const crypto = require('node:crypto');
     (async () => {
@@ -598,12 +562,12 @@ test('模拟 GitHub HTTP(S) 下载 + SHA256：Release 资产可下载校验，�
     })().catch((error) => { console.error(error); process.exit(1); });
   `;
   const targets = Object.values(registry.components).map((component) => [
-    `https://127.0.0.1:${httpsPort}/bfjnbvf/kimi-code-monitor/releases/download/${component.tag}/${component.asset}`,
+    `https://127.0.0.1:${httpsPort}/raw${new URL(component.url).pathname}`,
     component.sha256,
   ]);
   const { stdout } = await execFileAsync(process.execPath, ['-e', httpsScript, JSON.stringify(targets)], {
     env: { ...process.env, NODE_EXTRA_CA_CERTS: caFile },
   });
   assert.match(stdout, /https-verified/);
-  assert.ok(requestLog.filter((pathname) => pathname.includes('/releases/download/')).length >= 8);
+  assert.ok(requestLog.filter((pathname) => pathname.startsWith('/raw/bfjnbvf/kimi-code-monitor/main/releases/')).length >= 9);
 });

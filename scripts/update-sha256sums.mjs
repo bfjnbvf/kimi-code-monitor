@@ -1,8 +1,8 @@
 // 生成 / 增量刷新 / 校验 SHA256SUMS。
 // 用法：
 //   node scripts/update-sha256sums.mjs [zip ...]   刷新磁盘上已有的当前版本资产（保留其余条目）
-//   node scripts/update-sha256sums.mjs --all       要求 8 个发行资产齐全并一次性重写完整清单
-//   node scripts/update-sha256sums.mjs --check     校验清单完整覆盖 8 个发行资产且哈希全部一致
+//   node scripts/update-sha256sums.mjs --all       要求 9 个发行资产齐全并一次性重写完整清单
+//   node scripts/update-sha256sums.mjs --check     校验清单完整覆盖 9 个发行资产且哈希全部一致
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { updateSha256Sums, verifySha256Sums } from './lib/sha256sums.mjs';

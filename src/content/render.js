@@ -490,7 +490,7 @@ export function renderAgents() {
 /* ---------- 外部账户模块（DeepSeek / Kimi API / 智谱 / MiniMax） ---------- */
 
 // 格式化单个账户的主数值与子数值：余额类「API余额 ¥4.46」；
-// 套餐类「5h 40.0% · 1w 12.0%」；半宽只取主数值 + 次要窗口做下角标
+// 套餐类「5h 40.0% · 7d 12.0%」；半宽只取主数值 + 次要窗口做下角标
 function formatExternalValue(provider) {
   // 失败沿用上次成功的数字：余额变化慢，旧的真数字比空白有用。
   // 副位/悬停里给出这串数字的年龄与失败原因；从未成功过才显示「获取失败」
@@ -537,6 +537,28 @@ function externalAgeText(at) {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return t('{count} 小时前', { count: hours });
   return t('{count} 天前', { count: Math.floor(hours / 24) });
+}
+
+// 重置时间：今天只给时分，跨天给「月-日 时:分」。绝对时间放悬停里，
+// 面板上常驻的是短时间（窄面板里长日期会挤掉账户名）
+function formatResetTime(resetAt) {
+  const date = new Date(Number(resetAt));
+  if (!Number.isFinite(date.getTime())) return '';
+  const hhmm = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear()
+    && date.getMonth() === now.getMonth()
+    && date.getDate() === now.getDate();
+  return sameDay ? hhmm : `${date.getMonth() + 1}-${date.getDate()} ${hhmm}`;
+}
+
+// 各额度窗口的重置时间串：「5h 重置 18:06 · 7d 重置 10-23 18:06」
+function externalResetText(provider) {
+  if (!provider.windows?.length) return '';
+  return provider.windows
+    .filter((w) => w.resetAt)
+    .map((w) => `${w.label} ${t('重置 {time}', { time: formatResetTime(w.resetAt) })}`)
+    .join(' · ');
 }
 
 export function renderExternal() {
@@ -603,10 +625,14 @@ export function renderExternal() {
         ? `${escapeHtml(provider.name)} ·${escapeHtml(provider.keyTail)}`
         : escapeHtml(provider.name);
       const formatted = formatExternalValue(provider);
+      const resetText = externalResetText(provider);
       return `
-        <div class="ksb-external-row" title="${label}${formatted.note ? ` · ${escapeHtml(formatted.note)}` : ''}">
-          <span class="ksb-external-name">${label}</span>
-          <span class="ksb-external-value${provider.error ? ' err' : ''}">${valueHtml(provider)}</span>
+        <div class="ksb-external-item">
+          <div class="ksb-external-row" title="${label}${formatted.note ? ` · ${escapeHtml(formatted.note)}` : ''}">
+            <span class="ksb-external-name">${label}</span>
+            <span class="ksb-external-value${provider.error ? ' err' : ''}">${valueHtml(provider)}</span>
+          </div>
+          ${resetText ? `<div class="ksb-external-reset">${escapeHtml(resetText)}</div>` : ''}
         </div>`;
     })
     .join('');
@@ -782,7 +808,7 @@ function fmtCountdownLong(diffMs, resetMs) {
 
 // 具体时间格式（≡ 菜单可选）：当天只显示 HH:mm；跨天显示「周三17:45」，
 // 窄宽度降级为「周三」，更窄由 CSS 整体隐藏（container ≤155px）
-const RESET_WEEKDAYS = [t('周日'), t('周一'), t('周二'), t('周三'), t('周四'), t('周五'), t('周六')];
+const RESET_WEEKDAY_KEYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 function fmtResetAbsolute(resetMs, { short = false } = {}) {
   const date = new Date(resetMs);
   const now = new Date();
@@ -792,7 +818,7 @@ function fmtResetAbsolute(resetMs, { short = false } = {}) {
     && date.getMonth() === now.getMonth()
     && date.getDate() === now.getDate();
   if (sameDay) return time;
-  const weekday = RESET_WEEKDAYS[date.getDay()];
+  const weekday = t(RESET_WEEKDAY_KEYS[date.getDay()]);
   return short ? weekday : `${weekday}${time}`;
 }
 

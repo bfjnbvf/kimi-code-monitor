@@ -6,6 +6,5 @@
   "adapter": {
     "runtime": "node",
     "entry": "builtin:skill"
-  },
-  "defaultEnabled": true
+  }
 }

@@ -1,50 +1,54 @@
-// 组件发行构建：先构建 preview，再统一产出技能与全部组件 ZIP，并写入不可变 Release 资产注册表。
+// 组件发行构建：先构建 preview，再统一产出技能与全部组件 ZIP，并写入仓库内 releases/ 目录的组件注册表。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseRegistry } from '../src/component-registry.mjs';
 import { isMainModule } from './lib/is-main.mjs';
 import { ensurePreviewBuilt } from './lib/preview.mjs';
-import { stagePanel, stagePet, stagePreview, readComponentManifest } from './lib/component-stages.mjs';
+import { stagePanel, stagePet, stagePreview, stageSearch, readComponentManifest } from './lib/component-stages.mjs';
 import { packSkill } from './lib/skill-package.mjs';
-import { zipDirectory, readZip } from './lib/zip.mjs';
-import { componentReleaseFields, assertImmutableComponentEntry, normalizeReleaseTag } from './lib/release-urls.mjs';
+import { zipDirectory } from './lib/zip.mjs';
+import { recentChangelog } from './lib/changelog.mjs';
 import { updateSha256Sums } from './lib/sha256sums.mjs';
 
 const DEFAULT_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const COMPONENT_IDS = ['skill', 'panel', 'pet', 'preview'];
+const COMPONENT_IDS = ['skill', 'panel', 'pet', 'preview', 'search'];
+const REPO_URL = 'https://github.com/bfjnbvf/kimi-code-monitor';
 
 function sha256File(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-function resolveGitRef(root) {
-  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+function repoRawUrl(repo, relativePath) {
+  const parsed = new URL(repo);
+  const repoPath = parsed.pathname.replace(/^\//, '').replace(/\/$/, '');
+  return `https://raw.githubusercontent.com/${repoPath}/main/${relativePath}`;
 }
 
 export async function buildComponents({
   root = DEFAULT_ROOT,
-  tag,
   ref,
+  tag,
   releasesDir,
   updateChecksums = true,
 } = {}) {
   const absoluteRoot = path.resolve(root);
   const manifest = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'manifest.json'), 'utf8'));
-  const releaseTag = normalizeReleaseTag(tag || process.env.KCM_RELEASE_TAG, manifest.version);
-  const commitRef = ref || resolveGitRef(absoluteRoot);
-  if (!/^[a-f0-9]{40}$/.test(commitRef)) throw new Error(`无效的源码 commit ref：${commitRef}`);
   const targetReleases = path.resolve(releasesDir || path.join(absoluteRoot, 'releases'));
   fs.mkdirSync(targetReleases, { recursive: true });
 
-  // preview 必须先构建：技能包内嵌适配器与 preview 组件包共用同一份 kfp.js 字节。
+  const skillManifest = readComponentManifest(absoluteRoot, 'skill');
+  const panelManifest = readComponentManifest(absoluteRoot, 'panel');
+  const petManifest = readComponentManifest(absoluteRoot, 'pet');
+  const previewManifest = readComponentManifest(absoluteRoot, 'preview');
+  const searchManifest = readComponentManifest(absoluteRoot, 'search');
+  // preview 组件包需要先构建 kfp.js 与 wasm；技能包本身不内嵌插件载荷。
   const previewArtifact = await ensurePreviewBuilt({ root: absoluteRoot });
   const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-components-'));
   try {
-    const skill = await packSkill({ root: absoluteRoot, previewArtifact, releasesDir: targetReleases });
+    const skill = await packSkill({ root: absoluteRoot, releasesDir: targetReleases });
 
     const panelStage = path.join(stageRoot, 'panel');
     await stagePanel({ root: absoluteRoot, destination: panelStage });
@@ -52,52 +56,49 @@ export async function buildComponents({
 
     const petStage = path.join(stageRoot, 'pet');
     await stagePet({ root: absoluteRoot, destination: petStage });
-    const petVersion = readComponentManifest(absoluteRoot, 'pet').version;
-    const petZip = zipDirectory(petStage, path.join(targetReleases, 'pet', `kcm-pet-v${petVersion}.zip`));
+    const petZip = zipDirectory(petStage, path.join(targetReleases, 'pet', `kcm-pet-v${petManifest.version}.zip`));
 
     const previewStage = path.join(stageRoot, 'preview');
     await stagePreview({ root: absoluteRoot, destination: previewStage, previewArtifact });
-    const previewVersion = readComponentManifest(absoluteRoot, 'preview').version;
-    const previewZip = zipDirectory(previewStage, path.join(targetReleases, 'preview', `kcm-preview-v${previewVersion}.zip`));
+    const previewZip = zipDirectory(previewStage, path.join(targetReleases, 'preview', `kcm-preview-v${previewManifest.version}.zip`));
 
-    const skillEntries = readZip(fs.readFileSync(skill.componentZip));
-    const previewEntries = readZip(fs.readFileSync(previewZip));
-    const skillKfp = skillEntries.get('kimi-code-monitor/adapters/preview/kfp.js');
-    const previewKfp = previewEntries.get('kfp.js');
-    if (!skillKfp || !previewKfp || !skillKfp.data.equals(previewKfp.data)) {
-      throw new Error('技能包与 preview 组件包中的 kfp.js 不一致');
-    }
+    const searchStage = path.join(stageRoot, 'search');
+    await stageSearch({ root: absoluteRoot, destination: searchStage });
+    const searchZip = zipDirectory(searchStage, path.join(targetReleases, 'search', `kcm-search-v${searchManifest.version}.zip`));
 
     const entries = {
-      skill: { version: readComponentManifest(absoluteRoot, 'skill').version, zip: skill.componentZip },
-      panel: { version: manifest.version, zip: panelZip },
-      pet: { version: petVersion, zip: petZip },
-      preview: { version: previewVersion, zip: previewZip },
+      skill: { version: skillManifest.version, zip: skill.componentZip, manifest: skillManifest },
+      panel: { version: manifest.version, zip: panelZip, manifest: panelManifest },
+      pet: { version: petManifest.version, zip: petZip, manifest: petManifest },
+      preview: { version: previewManifest.version, zip: previewZip, manifest: previewManifest },
+      search: { version: searchManifest.version, zip: searchZip, manifest: searchManifest },
     };
     const registry = {
       schemaVersion: 1,
-      repo: 'https://github.com/bfjnbvf/kimi-code-monitor',
+      repo: REPO_URL,
       components: {},
     };
     for (const [id, entry] of Object.entries(entries)) {
       const payload = path.relative(absoluteRoot, entry.zip).split(path.sep).join('/');
-      const release = componentReleaseFields(registry.repo, releaseTag, payload);
-      registry.components[id] = {
+      const changelogFile = path.join(absoluteRoot, 'components', id, 'CHANGELOG.md');
+      const entryData = {
         version: entry.version,
-        ref: commitRef,
-        tag: release.tag,
-        asset: release.asset,
-        payload,
+        url: repoRawUrl(registry.repo, payload),
         sha256: sha256File(entry.zip),
-        changelog: `components/${id}/CHANGELOG.md`,
+        changelog: recentChangelog(fs.readFileSync(changelogFile, 'utf8')),
       };
-      assertImmutableComponentEntry(registry.repo, id, registry.components[id]);
+      if (Array.isArray(entry.manifest.requires) && entry.manifest.requires.length) {
+        entryData.requires = [...entry.manifest.requires];
+      }
+      registry.components[id] = entryData;
     }
 
     const output = path.join(targetReleases, 'registry.json');
     fs.writeFileSync(output, `${JSON.stringify(registry, null, 2)}\n`);
     parseRegistry(fs.readFileSync(output, 'utf8'));
-    for (const id of COMPONENT_IDS) assertImmutableComponentEntry(registry.repo, id, registry.components[id]);
+    for (const id of COMPONENT_IDS) {
+      if (!registry.components[id]) throw new Error(`注册表缺少组件：${id}`);
+    }
     if (updateChecksums) updateSha256Sums({ root: absoluteRoot });
     return { registry, registryPath: output, zips: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.zip])) };
   } finally {
@@ -109,8 +110,8 @@ function parseCliArgs(argv) {
   const options = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--tag') options.tag = argv[++i];
-    else if (arg.startsWith('--tag=')) options.tag = arg.slice('--tag='.length);
+    if (arg === '--tag') i += 1;
+    else if (arg.startsWith('--tag=')) continue;
     else if (arg === '--root') options.root = argv[++i];
     else if (arg.startsWith('--root=')) options.root = arg.slice('--root='.length);
     else throw new Error(`未知参数：${arg}`);

@@ -1,4 +1,4 @@
-import { openFileInApp } from "./file-loader";
+import { openFileInApp, type OpenFileResult } from "./file-loader";
 
 export interface OpenInAppItem {
   id: string;
@@ -55,6 +55,6 @@ export async function listAppsForFile(filePath: string): Promise<OpenInAppItem[]
   return cachedCatalog ?? [];
 }
 
-export async function openWithApp(appId: string, filePath: string): Promise<boolean> {
+export async function openWithApp(appId: string, filePath: string): Promise<OpenFileResult> {
   return openFileInApp(appId, filePath);
 }

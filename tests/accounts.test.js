@@ -545,3 +545,83 @@ test('切换账户后丢弃旧账户的迟到额度响应', async () => {
   assert.equal(aResult.code, 'STALE_QUOTA');
   assert.equal((await app.run('readAccountStore()')).activeId, 'acc-b');
 });
+
+test('刷新永久失败会标记 needsReauth、停止重复刷新，重新授权沿用旧账户', async () => {
+  let tokenCalls = 0;
+  const app = await loadBackground({
+    local: seedStore([makeAccount('acc-a', '主号', makeToken('a', -100))], 'acc-a'),
+    fetchImpl: async (url, options) => {
+      if (String(url).includes('device_authorization')) {
+        return okJson({
+          device_code: 'device-1', user_code: 'CODE-1', expires_in: 900, interval: 5,
+          verification_uri_complete: 'https://auth.kimi.com/activate'
+        });
+      }
+      if (String(url).includes('/token')) {
+        tokenCalls += 1;
+        const body = String(options?.body || '');
+        if (body.includes('grant_type=refresh_token')) return failJson(400, { error: 'invalid_grant' });
+        return okJson({ access_token: 'reauth-access', refresh_token: 'reauth-refresh', expires_in: 3_600 });
+      }
+      throw new Error('unexpected fetch');
+    }
+  });
+
+  const first = await app.run('authStatus()');
+  assert.equal(first.authorized, false);
+  assert.equal(first.accounts.length, 1);
+  assert.equal(first.accounts[0].needsReauth, true);
+  assert.equal(app.local.kimiOAuthAccounts.accounts[0].needsReauth, true);
+  assert.equal(app.local.kimiOAuthAccounts.accounts[0].token, null);
+  assert.equal(tokenCalls, 1);
+
+  const second = await app.run('authStatus()');
+  assert.equal(second.authorized, false);
+  assert.equal(second.accounts[0].needsReauth, true);
+  assert.equal(tokenCalls, 1, '已标记需重新授权后不应继续请求注定失败的刷新接口');
+
+  await app.run('startOAuth()');
+  const store = await app.run('readAccountStore()');
+  assert.equal(store.accounts.length, 1, '重新授权应复用旧账户而不是新建');
+  assert.equal(store.accounts[0].id, 'acc-a');
+  assert.equal(store.accounts[0].label, '主号');
+  assert.equal(store.accounts[0].needsReauth, false);
+  assert.equal(store.accounts[0].token.access_token, 'reauth-access');
+});
+
+test('切换激活账户不会丢弃另一账户的刷新结果（refresh_token 轮换保留）', async () => {
+  let resolveStarted;
+  const started = new Promise((resolve) => { resolveStarted = resolve; });
+  let resolveRefresh;
+  const refreshResponse = new Promise((resolve) => { resolveRefresh = resolve; });
+  const app = await loadBackground({
+    local: seedStore(
+      [makeAccount('acc-a', '账户 1', makeToken('a', -100)), makeAccount('acc-b', '账户 2', makeToken('b'))],
+      'acc-a'
+    ),
+    fetchImpl: async (url) => {
+      if (String(url).includes('/token')) {
+        resolveStarted();
+        return refreshResponse;
+      }
+      throw new Error('unexpected fetch');
+    }
+  });
+
+  const refreshing = app.run(`(async () => {
+    const store = await readAccountStore();
+    const account = store.accounts.find((item) => item.id === 'acc-a');
+    return refreshTokenSingleFlight(account.id, account.token);
+  })()`);
+  await started;
+  await app.run(`switchAccount({ id: 'acc-b' })`);
+  resolveRefresh(okJson({ access_token: 'a-new-access', refresh_token: 'a-rotated-refresh', expires_in: 3_600 }));
+  const refreshed = await refreshing;
+  assert.equal(refreshed.access_token, 'a-new-access');
+
+  const store = await app.run('readAccountStore()');
+  assert.equal(store.activeId, 'acc-b');
+  const accountA = store.accounts.find((item) => item.id === 'acc-a');
+  assert.equal(accountA.token.access_token, 'a-new-access');
+  assert.equal(accountA.token.refresh_token, 'a-rotated-refresh');
+});

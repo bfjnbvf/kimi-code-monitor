@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { managePet, petHome, webpDimensions, pngDimensions } from '../skill/scripts/pet-manager.mjs';
+import { managePet, petHome, webpDimensions, pngDimensions } from '../components/pet/pet-manager.mjs';
 
 function mockGalleryFetch(routes) {
   return async (url) => {

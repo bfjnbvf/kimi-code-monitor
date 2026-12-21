@@ -1,10 +1,12 @@
-# 客户端桌面宠物（Skill 管理）
+# 桌面宠物（pet 插件）
 
-客户端内可显示兼容 Codex 图集的像素宠物，支持状态联动、拖拽、悬停、环视和 50%–150% 缩放。**默认关闭，不增加图形管理页面；开关、素材和配置全部由本技能管理。**
+本文件是插件 `pet` 的专属 reference，优先按本文件流程执行。
+
+客户端内可显示兼容 Codex 图集的像素宠物，支持状态联动、拖拽、悬停、环视和 50%–150% 缩放。**不增加图形管理页面；开关、素材和配置全部由本技能管理。**
 
 ## 对话入口
 
-| 用户说法 | 经 run 壳执行 `pet-manager.mjs` 的参数 |
+| 用户说法 | 经 run 壳执行 `$KIMI_CODE_HOME/kcm/pet/adapter/pet-manager.mjs` 的参数 |
 |---|---|
 | 开启宠物 | `enable` |
 | 关闭 / 隐藏宠物 | `disable` |
@@ -18,8 +20,8 @@
 macOS / Linux 示例：
 
 ```bash
-bash <技能目录>/scripts/run.sh pet-manager.mjs enable
-bash <技能目录>/scripts/run.sh pet-manager.mjs install "https://petdex.dev/pets/jokebear-codexpet"
+bash <技能目录>/scripts/run.sh "$KIMI_CODE_HOME/kcm/pet/adapter/pet-manager.mjs" enable
+bash <技能目录>/scripts/run.sh "$KIMI_CODE_HOME/kcm/pet/adapter/pet-manager.mjs" install "https://petdex.dev/pets/jokebear-codexpet"
 ```
 
 Windows 将左侧入口换成 `<技能目录>\scripts\run.cmd`。需要程序读取时追加 `--json`；客户端不在默认位置时追加 `--app "<客户端目录>"`。
@@ -57,7 +59,7 @@ Windows 将左侧入口换成 `<技能目录>\scripts\run.cmd`。需要程序读
 
 ## 组件化生命周期
 
-宠物在组件管理中显示为 `pet`，但代码继续随面板运行。`kcmctl enable pet` 和 `kcmctl disable pet` 只改变功能开关，保留素材库。
+宠物在组件管理中显示为 `pet`，依赖面板组件，安装前需先安装面板；宠物显示代码继续随面板运行，适配器与管理脚本随宠物组件包下载并缓存到 `$KIMI_CODE_HOME/kcm/pet/adapter/`。`kcmctl enable pet` 和 `kcmctl disable pet` 只改变功能开关，保留素材库。
 
 `kcmctl uninstall pet` 会关闭宠物功能，删除 `$KIMI_CODE_HOME/kcm/pets/` 中的已下载素材、配置以及客户端中的运行副本；面板中的宠物代码保留。执行前必须明确告知用户素材将被删除。
 

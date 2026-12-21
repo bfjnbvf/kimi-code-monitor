@@ -4,6 +4,32 @@ import type { CachedFile } from "./types";
 const fileCache = new Map<string, CachedFile>();
 let cachedBytesTotal = 0;
 const MAX_CACHE_BYTES = 96 * 1024 * 1024;
+export const AUTO_PREVIEW_BYTES = 10 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
+
+export class DocumentSizeError extends Error {
+  readonly size: number;
+  readonly requiresConfirmation: boolean;
+  constructor(size: number, requiresConfirmation: boolean) {
+    super(requiresConfirmation ? "large document requires confirmation" : "document exceeds preview limit");
+    this.name = "DocumentSizeError";
+    this.size = size;
+    this.requiresConfirmation = requiresConfirmation;
+  }
+}
+
+const confirmedLargeFiles = new Set<string>();
+
+export function confirmLargeFile(rawPath: string): void {
+  confirmedLargeFiles.add(resolveFilePath(rawPath));
+}
+
+export function assertDocumentPreviewAllowed(size: number, filePath: string, userConfirmed = false): void {
+  if (size > MAX_DOCUMENT_BYTES) throw new DocumentSizeError(size, false);
+  if (size > AUTO_PREVIEW_BYTES && !userConfirmed && !confirmedLargeFiles.has(filePath)) {
+    throw new DocumentSizeError(size, true);
+  }
+}
 const pathIndexByName = new Map<string, string[]>();
 const mediaUrls = new Map<string, string>();
 
@@ -17,8 +43,6 @@ interface EndpointContext {
 let apiContext: EndpointContext | null = null;
 let currentSessionId: string | null = null;
 
-const DOC_PATH_RE = /\.(docx|doc|xlsx|xls|xlsm|xlsb|ods)$/i;
-const MEDIA_PATH_RE = /\.(mp3|wav|m4a|aac|ogg|flac|mp4|mov|webm|m4v)$/i;
 const SUPPORTED_PATH_RE = /\.(docx|doc|xlsx|xls|xlsm|xlsb|ods|mp3|wav|m4a|aac|ogg|flac|mp4|mov|webm|m4v)$/i;
 
 function isLoopbackOrigin(origin: string): boolean {
@@ -68,10 +92,12 @@ function clearFileCache() {
   }
   mediaUrls.clear();
   pathIndexByName.clear();
+  confirmedLargeFiles.clear();
 }
 
 function putCache(key: string, bytes: Uint8Array) {
-  if (!bytes.byteLength || bytes.byteLength > MAX_CACHE_BYTES) return;
+  if (!bytes.byteLength || bytes.byteLength > MAX_DOCUMENT_BYTES || bytes.byteLength > MAX_CACHE_BYTES) return;
+  if (bytes.byteLength > AUTO_PREVIEW_BYTES && !confirmedLargeFiles.has(key)) return;
   const prev = fileCache.get(key);
   if (prev) {
     cachedBytesTotal -= prev.bytes.byteLength;
@@ -90,12 +116,15 @@ function putCache(key: string, bytes: Uint8Array) {
 
 export function getCachedBytes(filePath: string): Uint8Array | undefined {
   const resolved = resolveFilePath(filePath);
-  return touchEntry(resolved)?.bytes;
+  const entry = touchEntry(resolved);
+  if (entry && entry.bytes.byteLength > AUTO_PREVIEW_BYTES && !confirmedLargeFiles.has(resolved)) return undefined;
+  return entry?.bytes;
 }
 
 export function resolveFilePath(filePath: string): string {
   const normalized = normalizePath(filePath);
   if (fileCache.has(normalized) || mediaUrls.has(normalized)) return normalized;
+  if (/^(?:\/|[A-Za-z]:)/.test(normalized)) return normalized;
   const name = normalized.split("/").pop() ?? normalized;
   const candidates = pathIndexByName.get(name);
   if (candidates && candidates.length > 0) {
@@ -155,66 +184,22 @@ function collectHeaders(init: RequestInit | undefined, input: RequestInfo | URL)
 interface InterceptInfo {
   isFsList: boolean;
   contentType: string;
-  queryPath: string;
   bodyPath: string;
 }
 
 async function processInterceptedResponse(clone: Response, info: InterceptInfo): Promise<void> {
-  const { isFsList, contentType, queryPath, bodyPath } = info;
-
-  if (isFsList) {
-    if (!contentType.includes("application/json")) return;
-    const json = (await clone.json()) as {
-      items?: Array<{ path?: string; name?: string }>;
-      results?: Array<{ path?: string; name?: string }>;
-      data?: { items?: Array<{ path?: string; name?: string }>; results?: Array<{ path?: string; name?: string }> };
-    };
-    const items = json.items ?? json.results ?? json.data?.items ?? json.data?.results ?? [];
-    if (!Array.isArray(items)) return;
-    indexWorkspacePaths(
-      items.map((it) => (it && typeof it === "object" ? it.path ?? (it.name ? `${bodyPath.replace(/\/$/, "")}/${it.name}` : "") : "")),
-    );
-    return;
-  }
-
-  if (contentType.includes("application/json")) {
-    const json = (await clone.json()) as {
-      path?: string;
-      content?: string;
-      encoding?: string;
-      data?: { path?: string; content?: string; encoding?: string };
-      result?: { path?: string; content?: string; encoding?: string };
-    };
-    const payload =
-      json.data && typeof json.data === "object" && "content" in json.data
-        ? json.data
-        : json.result && typeof json.result === "object" && "content" in json.result
-          ? json.result
-          : json;
-    if (typeof payload.content !== "string" || payload.encoding !== "base64") return;
-    const requestPath = payload.path || queryPath || bodyPath;
-    if (!requestPath) return;
-    const key = resolveFilePath(requestPath);
-    if (!DOC_PATH_RE.test(key)) return;
-    const bytes = base64ToBytes(payload.content);
-    putCache(key, bytes);
-    return;
-  }
-
-  if (contentType.startsWith("text/")) return;
-  const requestPath = queryPath || bodyPath;
-  if (!requestPath) return;
-  const key = resolveFilePath(requestPath);
-  if (!MEDIA_PATH_RE.test(key)) return;
-  const blob = await clone.blob();
-  if (!blob.size) return;
-  const objectUrl = URL.createObjectURL(blob);
-  if (mediaUrls.has(key)) {
-    // 已有播放地址（例如 loadMediaUrl 正在使用），不要抢占或撤销
-    URL.revokeObjectURL(objectUrl);
-    return;
-  }
-  mediaUrls.set(key, objectUrl);
+  const { isFsList, contentType, bodyPath } = info;
+  if (!isFsList || !contentType.includes("application/json")) return;
+  const json = (await clone.json()) as {
+    items?: Array<{ path?: string; name?: string }>;
+    results?: Array<{ path?: string; name?: string }>;
+    data?: { items?: Array<{ path?: string; name?: string }>; results?: Array<{ path?: string; name?: string }> };
+  };
+  const items = json.items ?? json.results ?? json.data?.items ?? json.data?.results ?? [];
+  if (!Array.isArray(items)) return;
+  indexWorkspacePaths(
+    items.map((it) => (it && typeof it === "object" ? it.path ?? (it.name ? `${bodyPath.replace(/\/$/, "")}/${it.name}` : "") : "")),
+  );
 }
 
 export function installFetchInterceptor() {
@@ -256,14 +241,8 @@ export function installFetchInterceptor() {
         // ignore non-JSON body
       }
     }
-    let queryPath = parsed.searchParams.get("path") ?? "";
-    if (!queryPath && parsed.pathname.includes(":download")) {
-      const m = parsed.pathname.match(/\/sessions\/[^/]+\/fs\/(.+):download$/);
-      if (m) queryPath = m[1];
-    }
-
     const response = await originalFetch(input, init);
-    if (!response.ok) return response;
+    if (!response.ok || !isFsList) return response;
 
     let clone: Response;
     try {
@@ -272,45 +251,161 @@ export function installFetchInterceptor() {
       return response;
     }
     const contentType = response.headers.get("content-type") ?? "";
-    void processInterceptedResponse(clone, { isFsList, contentType, queryPath, bodyPath }).catch(() => {
+    void processInterceptedResponse(clone, { isFsList, contentType, bodyPath }).catch(() => {
       // 缓存失败不影响客户端原生请求
     });
     return response;
   };
 }
 
-export async function openFileInApp(appId: string, rawPath: string): Promise<boolean> {
-  const filePath = resolveFilePath(rawPath);
-  const desktop = (window as unknown as {
-    kimiDesktop?: { openInApp?: (id: string, path: string) => Promise<{ ok?: boolean }> };
-  }).kimiDesktop;
-  if (typeof desktop?.openInApp === "function") {
-    try {
-      return (await desktop.openInApp(appId, filePath)).ok === true;
-    } catch {
-      return false;
-    }
-  }
+export interface OpenFileResult {
+  ok: boolean;
+  error?: string;
+}
 
+async function readErrorDetail(res: Response): Promise<string> {
+  try {
+    const text = (await res.text()).trim();
+    if (text) {
+      try {
+        const data = JSON.parse(text) as { error?: unknown; message?: unknown };
+        const nested = data.error && typeof data.error === "object" ? (data.error as { message?: unknown }).message : data.error;
+        const message = nested ?? data.message;
+        if (typeof message === "string" && message) return message;
+      } catch {
+        // not JSON
+      }
+      return text.slice(0, 200);
+    }
+  } catch {
+    // ignore body read failures
+  }
+  return "HTTP " + res.status;
+}
+
+async function openWithDesktop(appId: string, filePath: string): Promise<OpenFileResult> {
+  const desktop = (window as unknown as {
+    kimiDesktop?: { openInApp?: (id: string, path: string) => Promise<{ ok?: boolean; error?: string }> };
+  }).kimiDesktop;
+  if (typeof desktop?.openInApp !== "function") return { ok: false, error: "桌面打开接口不可用" };
+  try {
+    const result = await desktop.openInApp(appId, filePath);
+    return { ok: result?.ok === true, error: result?.error };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function openInDefaultApp(filePath: string): Promise<OpenFileResult> {
   const endpoint = apiContext;
   const sessionId = getSessionId();
-  if (!endpoint || !sessionId) return false;
+  let serverError = "";
+  if (endpoint && sessionId) {
+    try {
+      const url = endpoint.origin + "/api/v1/sessions/" + encodeURIComponent(sessionId) + "/fs:open";
+      const res = await originalFetch(url, {
+        method: "POST",
+        headers: { ...endpoint.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ path: filePath }),
+      });
+      if (res.ok) return { ok: true };
+      serverError = await readErrorDetail(res);
+    } catch (error) {
+      serverError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  const desktopResult = await openWithDesktop("system", filePath);
+  if (desktopResult.ok) return desktopResult;
+  return { ok: false, error: desktopResult.error || serverError || undefined };
+}
+
+export async function openFileInApp(appId: string, rawPath: string): Promise<OpenFileResult> {
+  const filePath = resolveFilePath(rawPath);
+  if (appId === "system") return openInDefaultApp(filePath);
+  const desktopResult = await openWithDesktop(appId, filePath);
+  if (desktopResult.ok) return desktopResult;
+  const endpoint = apiContext;
+  const sessionId = getSessionId();
+  if (!endpoint || !sessionId) return desktopResult;
   try {
-    const res = await originalFetch(`${endpoint.origin}/api/v1/sessions/${encodeURIComponent(sessionId)}/fs:open-in`, {
+    const url = endpoint.origin + "/api/v1/sessions/" + encodeURIComponent(sessionId) + "/fs:open-in";
+    const res = await originalFetch(url, {
       method: "POST",
       headers: { ...endpoint.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ app_id: appId, path: filePath }),
     });
-    return res.ok;
-  } catch {
-    return false;
+    if (res.ok) return { ok: true };
+    return { ok: false, error: await readErrorDetail(res) };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+async function readDocumentResponse(res: Response, filePath: string): Promise<Uint8Array> {
+  const declaredSize = Number(res.headers.get("content-length") ?? "");
+  if (Number.isFinite(declaredSize)) assertDocumentPreviewAllowed(declaredSize, filePath);
+  if (!res.body) {
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    assertDocumentPreviewAllowed(bytes.byteLength, filePath);
+    return bytes;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      if (total > MAX_DOCUMENT_BYTES || (total > AUTO_PREVIEW_BYTES && !confirmedLargeFiles.has(filePath))) {
+        await reader.cancel().catch(() => {});
+        assertDocumentPreviewAllowed(total, filePath);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+async function downloadFullBytes(endpoint: EndpointContext, sessionId: string, filePath: string, relativeHint?: string): Promise<Uint8Array> {
+  const candidates: string[] = [];
+  if (relativeHint) candidates.push(relativeHint);
+  const workspaceMarker = "/workspace/";
+  const markerIdx = filePath.indexOf(workspaceMarker);
+  if (markerIdx >= 0) candidates.push(filePath.slice(markerIdx + workspaceMarker.length));
+  candidates.push(filePath.replace(/^\/+/, ""));
+  let res: Response | null = null;
+  for (const candidate of [...new Set(candidates)]) {
+    const encodedPath = candidate.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+    res = await originalFetch(`${endpoint.origin}/api/v1/sessions/${encodeURIComponent(sessionId)}/fs/${encodedPath}:download`, {
+      method: "GET",
+      headers: endpoint.headers,
+      cache: "no-store",
+    });
+    if (res.ok) break;
+  }
+  if (!res?.ok) throw new Error(t("errReadFailed", { status: res?.status ?? "network error" }));
+  const bytes = await readDocumentResponse(res, filePath);
+  if (!bytes.byteLength) throw new Error(t("errEmptyFile"));
+  return bytes;
 }
 
 export async function loadBytes(rawPath: string): Promise<Uint8Array> {
   const filePath = resolveFilePath(rawPath);
   const cached = touchEntry(filePath);
-  if (cached) return cached.bytes;
+  if (cached) {
+    assertDocumentPreviewAllowed(cached.bytes.byteLength, filePath);
+    return cached.bytes;
+  }
 
   const endpoint = apiContext;
   const sessionId = getSessionId();
@@ -326,12 +421,21 @@ export async function loadBytes(rawPath: string): Promise<Uint8Array> {
     path?: string;
     content?: string;
     encoding?: string;
-    data?: { path?: string; content?: string; encoding?: string };
-    result?: { path?: string; content?: string; encoding?: string };
+    truncated?: boolean;
+    data?: { path?: string; content?: string; encoding?: string; truncated?: boolean };
+    result?: { path?: string; content?: string; encoding?: string; truncated?: boolean };
   };
   const data = raw.data ?? raw.result ?? raw;
+  if (data.truncated) {
+    // fs:read 对较大文件会截断并标记 truncated；按 10 MB 自动预览与 50 MB 硬上限
+    // 改用 :download，未声明长度时由流式读取在阈值处中止。
+    const bytes = await downloadFullBytes(endpoint, sessionId, filePath, typeof data.path === "string" ? data.path : undefined);
+    putCache(filePath, bytes);
+    return bytes;
+  }
   if (typeof data.content !== "string") throw new Error(t("errEmptyFile"));
   const bytes = data.encoding === "base64" ? base64ToBytes(data.content) : new TextEncoder().encode(data.content);
+  assertDocumentPreviewAllowed(bytes.byteLength, filePath);
   putCache(filePath, bytes);
   return bytes;
 }
@@ -353,12 +457,19 @@ export async function refreshBytes(rawPath: string): Promise<Uint8Array> {
     path?: string;
     content?: string;
     encoding?: string;
-    data?: { path?: string; content?: string; encoding?: string };
-    result?: { path?: string; content?: string; encoding?: string };
+    truncated?: boolean;
+    data?: { path?: string; content?: string; encoding?: string; truncated?: boolean };
+    result?: { path?: string; content?: string; encoding?: string; truncated?: boolean };
   };
   const data = raw.data ?? raw.result ?? raw;
+  if (data.truncated) {
+    const bytes = await downloadFullBytes(endpoint, sessionId, filePath, typeof data.path === "string" ? data.path : undefined);
+    putCache(filePath, bytes);
+    return bytes;
+  }
   if (typeof data.content !== "string") throw new Error(t("errRefreshEmpty"));
   const bytes = data.encoding === "base64" ? base64ToBytes(data.content) : new TextEncoder().encode(data.content);
+  assertDocumentPreviewAllowed(bytes.byteLength, filePath);
   putCache(filePath, bytes);
   return bytes;
 }
@@ -372,30 +483,12 @@ export async function loadMediaUrl(rawPath: string): Promise<string> {
   const sessionId = getSessionId();
   if (!endpoint || !sessionId) throw new Error(t("errNoConnection"));
 
-  const candidates = [filePath.replace(/^\/+/, "")];
+  let relativePath = filePath.replace(/^\/+/, "");
   const workspaceMarker = "/workspace/";
   const markerIdx = filePath.indexOf(workspaceMarker);
-  if (markerIdx >= 0) candidates.unshift(filePath.slice(markerIdx + workspaceMarker.length));
-
-  let res: Response | null = null;
-  for (const candidate of candidates) {
-    const encodedPath = candidate.split("/").filter(Boolean).map(encodeURIComponent).join("/");
-    res = await originalFetch(`${endpoint.origin}/api/v1/sessions/${encodeURIComponent(sessionId)}/fs/${encodedPath}:download`, {
-      method: "GET",
-      headers: endpoint.headers,
-      cache: "no-store",
-    });
-    if (res.ok) break;
-  }
-  if (!res?.ok) throw new Error(t("errMediaFailed", { status: res?.status ?? "network error" }));
-  const blob = await res.blob();
-  if (!blob.size) throw new Error(t("errMediaFailed", { status: "empty" }));
-  const url = URL.createObjectURL(blob);
-  const existing = mediaUrls.get(filePath);
-  if (existing) {
-    URL.revokeObjectURL(url);
-    return existing;
-  }
+  if (markerIdx >= 0) relativePath = filePath.slice(markerIdx + workspaceMarker.length);
+  const encodedPath = relativePath.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+  const url = `${endpoint.origin}/api/v1/sessions/${encodeURIComponent(sessionId)}/fs/${encodedPath}:download`;
   mediaUrls.set(filePath, url);
   return url;
 }

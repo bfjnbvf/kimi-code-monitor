@@ -100,6 +100,9 @@ function makeSourceTree(root) {
     for (const name of ['adapter.mjs', 'component.json']) {
       fs.copyFileSync(path.join(ROOT, 'components', id, name), path.join(dir, name));
     }
+    if (id === 'pet') {
+      fs.copyFileSync(path.join(ROOT, 'components', 'pet', 'pet-manager.mjs'), path.join(dir, 'pet-manager.mjs'));
+    }
   }
   fs.mkdirSync(path.join(root, 'src', 'panel-app', 'patch'), { recursive: true });
   fs.mkdirSync(path.join(root, 'src', 'pet'), { recursive: true });
@@ -119,8 +122,6 @@ function makeSourceTree(root) {
   fs.mkdirSync(path.join(components, 'preview/node_modules/docxodus/dist/wasm'), { recursive: true });
   fs.writeFileSync(path.join(components, 'preview/node_modules/docxodus/dist/wasm/module.wasm'), 'source-wasm');
 
-  fs.mkdirSync(path.join(root, 'skill/scripts'), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, 'skill/scripts/pet-manager.mjs'), path.join(root, 'skill/scripts/pet-manager.mjs'));
   return components;
 }
 
@@ -144,7 +145,7 @@ async function makePackagedDir(root, id) {
     fs.writeFileSync(path.join(dir, 'wasm/module.wasm'), 'packaged-wasm');
   } else if (id === 'pet') {
     await build({
-      entryPoints: [path.join(ROOT, 'skill/scripts/pet-manager.mjs')],
+      entryPoints: [path.join(ROOT, 'components/pet/pet-manager.mjs')],
       bundle: true,
       format: 'esm',
       platform: 'node',
@@ -158,16 +159,19 @@ async function makePackagedDir(root, id) {
 
 function writeRegistry(root, id, version, zip) {
   const registry = path.join(root, 'registry.json');
+  const relative = `releases/${id}/kcm-${id}-v${version}.zip`;
+  const target = path.join(root, relative);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  if (path.resolve(zip) !== path.resolve(target)) fs.copyFileSync(zip, target);
   fs.writeFileSync(registry, JSON.stringify({
     schemaVersion: 1,
     repo: 'https://github.com/bfjnbvf/kimi-code-monitor',
     components: {
       [id]: {
         version,
-        ref: REF,
-        payload: path.relative(root, zip).split(path.sep).join('/'),
-        sha256: crypto.createHash('sha256').update(fs.readFileSync(zip)).digest('hex'),
-        changelog: `components/${id}/CHANGELOG.md`,
+        url: `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/${relative}`,
+        sha256: crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex'),
+        changelog: `# 更新记录\n\n## v${version}（2026-12-18）\n\n- 组件更新。`,
       },
     },
   }));
@@ -343,8 +347,8 @@ test('kcmctl 更新失败回滚：客户端升级清空载荷后，面板与预�
     const oldVersion = id === 'panel' ? '3.8.0' : '0.4.1';
     const newVersion = id === 'panel' ? '3.9.0' : '0.4.2';
     fs.writeFileSync(path.join(home, 'kcm', 'installed.json'), JSON.stringify({
-      schemaVersion: 1,
-      components: { [id]: { version: oldVersion, enabled: true } },
+      schemaVersion: 2,
+      components: { [id]: { version: oldVersion, status: 'enabled' } },
     }));
 
     const source = makeSourceTree(path.join(work, 'repo'));
@@ -543,8 +547,8 @@ test('kcmctl 宠物更新失败回滚：面板缺失导致发布失败时，素�
   const { app } = makeClient(path.join(work, 'client'));
   fs.mkdirSync(path.join(home, 'kcm'), { recursive: true });
   fs.writeFileSync(path.join(home, 'kcm', 'installed.json'), JSON.stringify({
-    schemaVersion: 1,
-    components: { pet: { version: '1.0.0', enabled: true } },
+    schemaVersion: 2,
+    components: { pet: { version: '1.0.0', status: 'enabled' } },
   }));
   const source = makeSourceTree(path.join(work, 'repo'));
   const petPkg = path.join(work, 'pet-pkg');
@@ -552,7 +556,7 @@ test('kcmctl 宠物更新失败回滚：面板缺失导致发布失败时，素�
   fs.copyFileSync(path.join(source, 'pet', 'adapter.mjs'), path.join(petPkg, 'adapter.mjs'));
   fs.copyFileSync(path.join(source, 'pet', 'component.json'), path.join(petPkg, 'component.json'));
   fs.copyFileSync(path.join(ROOT, 'src/client-app.mjs'), path.join(petPkg, 'client-app.mjs'));
-  fs.copyFileSync(path.join(ROOT, 'skill/scripts/pet-manager.mjs'), path.join(petPkg, 'pet-manager.mjs'));
+  fs.copyFileSync(path.join(ROOT, 'components/pet/pet-manager.mjs'), path.join(petPkg, 'pet-manager.mjs'));
   fs.mkdirSync(path.join(petPkg, 'src'), { recursive: true });
   const zip = path.join(work, 'releases', 'pet', 'kcm-pet-v1.0.0.zip');
   zipDirectory(petPkg, zip);
@@ -655,10 +659,10 @@ test('宠物卸载删除素材与运行副本；客户端升级后面板缺失�
   const source = makeSourceTree(path.join(work, 'repo'));
   fs.mkdirSync(path.join(home, 'kcm'), { recursive: true });
   fs.writeFileSync(path.join(home, 'kcm', 'installed.json'), JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 2,
     components: {
-      panel: { version: '3.9.0', enabled: true },
-      pet: { version: '1.0.0', enabled: true },
+      panel: { version: '3.9.0', status: 'enabled' },
+      pet: { version: '1.0.0', status: 'enabled' },
     },
   }));
   const registry = path.join(work, 'registry.json');
@@ -666,8 +670,18 @@ test('宠物卸载删除素材与运行副本；客户端升级后面板缺失�
     schemaVersion: 1,
     repo: 'https://github.com/bfjnbvf/kimi-code-monitor',
     components: {
-      panel: { version: '3.9.0', ref: REF, payload: 'releases/panel.zip', sha256: '0'.repeat(64), changelog: 'components/panel/CHANGELOG.md' },
-      pet: { version: '1.0.0', ref: REF, payload: 'releases/pet.zip', sha256: '0'.repeat(64), changelog: 'components/pet/CHANGELOG.md' },
+      panel: {
+        version: '3.9.0',
+        url: 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/panel/kcm-panel-v3.9.0.zip',
+        sha256: '0'.repeat(64),
+        changelog: '# 更新记录\n\n## v3.9.0（2026-12-18）\n\n- 面板更新。',
+      },
+      pet: {
+        version: '1.0.0',
+        url: 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/pet/kcm-pet-v1.0.0.zip',
+        sha256: '0'.repeat(64),
+        changelog: '# 更新记录\n\n## v1.0.0（2026-12-18）\n\n- 宠物更新。',
+      },
     },
   }));
 

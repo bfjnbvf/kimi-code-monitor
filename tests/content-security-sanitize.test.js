@@ -105,6 +105,12 @@ test('收藏消毒：表单 action / formaction 同样执行协议白名单', ()
   assert.match(out, /formaction="\/submit"/);
 });
 
+test('收藏消毒：删除 ping，保留普通导航地址', () => {
+  const link = sanitizedLink('href="https://example.com/doc" ping="https://tracker.invalid/pixel"');
+  assert.equal(link.getAttribute('href'), 'https://example.com/doc');
+  assert.equal(link.hasAttribute('ping'), false);
+});
+
 test('收藏消毒：移除全部内联 style，阻断远程 style URL、CSS 表达式与整页覆盖', () => {
   const out = withDocument(
     '<p style="color:red">正文</p>' +

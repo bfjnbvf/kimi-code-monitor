@@ -139,14 +139,19 @@ export async function renderPaginatedHtml(rawHtml: string, host: HTMLElement) {
   let lastHeight = 0;
   const entry = { observer: null as unknown as ResizeObserver, timer: 0 };
   const repaginate = () => {
+    const scrollEl = host.parentElement;
+    const scrollStyle = scrollEl ? getComputedStyle(scrollEl) : null;
+    const paddingY = scrollStyle
+      ? (Number.parseFloat(scrollStyle.paddingTop) || 0) + (Number.parseFloat(scrollStyle.paddingBottom) || 0)
+      : 0;
     const availableWidth = Math.max(200, host.clientWidth - 32);
-    const availableHeight = Math.max(200, (host.parentElement?.clientHeight ?? 600) - 24);
+    const availableHeight = Math.max(200, (scrollEl?.clientHeight ?? 600) - paddingY);
     const fitWidthScale = Math.min(1, availableWidth / pageWidthPx);
-    const fitPageScale = Math.min(fitWidthScale, availableHeight / pageHeightPx);
-    const mode = zoomModes.get(host.parentElement ?? host) ?? { kind: "fit-width" as const };
+    const fitHeightScale = Math.min(1, availableHeight / pageHeightPx);
+    const mode = zoomModes.get(scrollEl ?? host) ?? { kind: "fit-width" as const };
 
     let scale = fitWidthScale;
-    if (mode.kind === "fit-page") scale = fitPageScale;
+    if (mode.kind === "fit-page") scale = fitHeightScale;
     else if (mode.kind === "actual") scale = 1;
     else if (mode.kind === "custom") scale = mode.scale;
 

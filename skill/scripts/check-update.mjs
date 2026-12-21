@@ -4,7 +4,7 @@ import path from 'node:path';
 import https from 'node:https';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findClientApp } from '../../src/client-app.mjs';
-import { decideComponents, extractChangelog, parseRegistry, changelogUrl, installedPath } from '../../src/component-registry.mjs';
+import { decideComponents, extractChangelog, parseRegistry, installedPath } from '../../src/component-registry.mjs';
 import { migrateInstalled } from './kcmctl.mjs';
 
 const REGISTRY_URL = 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json';
@@ -127,10 +127,11 @@ function printHuman(result) {
     if (component.status === 'update') console.log(`${id}  需要更新（${component.local} → ${component.remote}）${enabled}`);
     else if (component.status === 'up-to-date') console.log(`${id}  已是最新（${component.local}）${enabled}`);
     else if (component.status === 'ahead') console.log(`${id}  本地版本高于远端（${component.local} > ${component.remote}），不降级`);
+    else if (component.status === 'declined') console.log(`${id}  暂不安装（当前版本 ${component.remote} 已拒绝）`);
     else console.log(`${id}  未安装，可安装 ${component.remote}`);
   }
   const updates = Object.values(result.components).filter((component) => component.action === 'update');
-  console.log(`SUMMARY  ${updates.length ? `可更新 ${updates.length} 个组件；新组件不会自动安装` : '无需更新'}`);
+  console.log(`SUMMARY  ${updates.length ? `可更新 ${updates.length} 个组件` : '无需更新'}`);
 }
 
 async function main() {
@@ -153,11 +154,9 @@ async function main() {
   const components = decideComponents(registry, installed);
   const changelogs = {};
   for (const [id, component] of Object.entries(components)) {
-    if (component.status !== 'update') continue;
-    const text = process.env.KCM_PACKAGE_ROOT
-      ? fs.readFileSync(path.join(process.env.KCM_PACKAGE_ROOT, registry.components[id].changelog), 'utf8')
-      : await fetchText(changelogUrl(registry, id));
-    changelogs[id] = extractChangelog(text, component.local, component.remote);
+    if (component.status !== 'update' && component.status !== 'not-installed') continue;
+    const text = registry.components[id]?.changelog || '';
+    changelogs[id] = extractChangelog(text, component.status === 'update' ? component.local : '', component.remote);
   }
   const result = { app, file: installedPath(), components, changelogs };
   if (json) console.log(JSON.stringify(result, null, 2));
