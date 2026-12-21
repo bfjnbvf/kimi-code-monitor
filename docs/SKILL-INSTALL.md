@@ -14,7 +14,7 @@
 
 ### 1. 读取注册表，获取当前技能包版本与下载地址
 
-注册表 `releases/registry.json` 是唯一的版本事实源，**本文件不写死版本号**：先读取注册表中 `skill` 条目的 `version`、`url`、`sha256`，后续步骤全部使用读到的值。
+先读取注册表中 `skill` 条目的 `version`、`url`、`sha256`，后续步骤全部使用读到的值。
 
 ```text
 https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json
@@ -102,7 +102,7 @@ Expand-Archive -Path "$env:TEMP\kcm-skill.zip" -DestinationPath $skillsDir -Forc
 
 ## 注意事项
 
-- **只从注册表指定的地址下载**：技能包 `url` 以仓库 `releases/registry.json` 的 `skill` 条目为准（始终指向本仓库发行目录）；不要使用其他来源的包。
+- **只从注册表指定的地址下载**：技能包 `url` 以 `releases/registry.json` 的 `skill` 条目为准；不要使用其他来源的包。
 - **不要直接复制仓库源码中的 `skill/` 目录**：技能脚本需要在打包时内联依赖，直接复制会导致脚本无法运行。
 - **解压目录不要多套一层**：最终必须是 `<技能目录>/kimi-code-monitor/SKILL.md`。
 - **覆盖安装前必须征得用户同意**：检测到已有技能目录时先询问，不要直接覆盖。
