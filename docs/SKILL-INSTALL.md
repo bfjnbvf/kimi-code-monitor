@@ -12,15 +12,29 @@
 
 ## 安装步骤
 
-### 1. 下载技能包并校验
+### 1. 读取注册表，获取当前技能包版本与下载地址
 
-下载当前版本的技能包（版本 `4.0.0`）：
+注册表 `releases/registry.json` 是唯一的版本事实源，**本文件不写死版本号**：先读取注册表中 `skill` 条目的 `version`、`url`、`sha256`，后续步骤全部使用读到的值。
 
 ```text
-https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill/kcm-skill-v4.0.0.zip
+https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json
 ```
 
-下载后计算 SHA-256，并与仓库 `releases/registry.json` 中 `skill` 条目的 `sha256` 核对（也可使用过渡 Release 的 `SHA256SUMS`）：
+```bash
+# 示例：用 python3 提取（也可用 jq 或 node）
+REGISTRY_URL="https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json"
+SKILL_URL=$(python3 -c "
+import json, urllib.request
+r = json.load(urllib.request.urlopen('$REGISTRY_URL'))
+print(r['components']['skill']['url'])")
+SKILL_SHA=$(python3 -c "
+import json, urllib.request
+r = json.load(urllib.request.urlopen('$REGISTRY_URL'))
+print(r['components']['skill']['sha256'])")
+echo "本次安装：$SKILL_URL"
+```
+
+然后下载该地址（`curl -fsSL -o /tmp/kcm-skill.zip "$SKILL_URL"` 或 PowerShell 的 `Invoke-WebRequest`），并计算 SHA-256 与读到的 `sha256` 核对（也可对照 Release 页的 `SHA256SUMS`）：
 
 ```bash
 # macOS / Linux
@@ -43,7 +57,7 @@ macOS / Linux：
 ```bash
 SKILLS_DIR="${KIMI_CODE_HOME:-$HOME/.kimi-code}/skills"
 mkdir -p "$SKILLS_DIR"
-curl -fsSL -o /tmp/kcm-skill.zip "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill/kcm-skill-v4.0.0.zip"
+curl -fsSL -o /tmp/kcm-skill.zip "$SKILL_URL"
 unzip -o /tmp/kcm-skill.zip -d "$SKILLS_DIR/"
 ```
 
@@ -53,7 +67,11 @@ Windows（PowerShell）：
 $kimiHome = if ($env:KIMI_CODE_HOME) { $env:KIMI_CODE_HOME } else { Join-Path $env:USERPROFILE ".kimi-code" }
 $skillsDir = Join-Path $kimiHome "skills"
 New-Item -ItemType Directory -Force $skillsDir | Out-Null
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill/kcm-skill-v4.0.0.zip" -OutFile "$env:TEMP\kcm-skill.zip"
+$registry = Invoke-RestMethod "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json"
+$skillUrl = $registry.components.skill.url
+$skillSha = $registry.components.skill.sha256
+Invoke-WebRequest -Uri $skillUrl -OutFile "$env:TEMP\kcm-skill.zip"
+if ((Get-FileHash "$env:TEMP\kcm-skill.zip" -Algorithm SHA256).Hash -ne $skillSha.ToUpper()) { throw "技能包哈希校验失败" }
 Expand-Archive -Path "$env:TEMP\kcm-skill.zip" -DestinationPath $skillsDir -Force
 ```
 
@@ -62,7 +80,7 @@ Expand-Archive -Path "$env:TEMP\kcm-skill.zip" -DestinationPath $skillsDir -Forc
 确认技能目录中存在：
 
 - `kimi-code-monitor/SKILL.md`
-- `kimi-code-monitor/component.json`，其中 `version` 为 `15.0`
+- `kimi-code-monitor/component.json`，其中 `version` 与注册表中 `skill` 条目的 `version` 一致
 - `kimi-code-monitor/references/`
 - `kimi-code-monitor/scripts/`
 
@@ -84,7 +102,7 @@ Expand-Archive -Path "$env:TEMP\kcm-skill.zip" -DestinationPath $skillsDir -Forc
 
 ## 注意事项
 
-- **只从本仓库发行目录下载**：技能包地址为仓库 `releases/skill/kcm-skill-v4.0.0.zip`；不要使用其他来源的包。
+- **只从注册表指定的地址下载**：技能包 `url` 以仓库 `releases/registry.json` 的 `skill` 条目为准（始终指向本仓库发行目录）；不要使用其他来源的包。
 - **不要直接复制仓库源码中的 `skill/` 目录**：技能脚本需要在打包时内联依赖，直接复制会导致脚本无法运行。
 - **解压目录不要多套一层**：最终必须是 `<技能目录>/kimi-code-monitor/SKILL.md`。
 - **覆盖安装前必须征得用户同意**：检测到已有技能目录时先询问，不要直接覆盖。
