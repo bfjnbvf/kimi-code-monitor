@@ -714,7 +714,11 @@ test('直接交互式 CLI 卸载需要显式确认：拒绝时保留素材，确
   const adapter = path.join(ROOT, 'components', 'pet', 'adapter.mjs');
 
   const runPty = (input) => {
-    const script = `( sleep 0.3; printf '${input}'; sleep 0.3 ) | script -q /dev/null env KIMI_CODE_HOME=${JSON.stringify(home)} ${JSON.stringify(process.execPath)} ${JSON.stringify(adapter)} uninstall --app ${JSON.stringify(app)} 2>&1`;
+    const inner = `env KIMI_CODE_HOME=${JSON.stringify(home)} ${JSON.stringify(process.execPath)} ${JSON.stringify(adapter)} uninstall --app ${JSON.stringify(app)} 2>&1`;
+    // macOS BSD script 语法为 script -q /dev/null <cmd>；Linux util-linux script 需用 -qec "<cmd>" /dev/null（-e 透传退出码）
+    const script = process.platform === 'darwin'
+      ? `( sleep 0.3; printf '${input}'; sleep 0.3 ) | script -q /dev/null ${inner}`
+      : `( sleep 0.3; printf '${input}'; sleep 0.3 ) | script -qec ${JSON.stringify(inner)} /dev/null`;
     try {
       return { status: 0, output: execFileSync('/bin/bash', ['-c', script], { encoding: 'utf8' }) };
     } catch (error) {

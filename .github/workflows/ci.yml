@@ -27,7 +27,9 @@ jobs:
           cache: npm
 
       - name: 安装依赖
-        run: npm ci
+        run: |
+          npm ci
+          npm --prefix components/preview ci
 
       - name: eslint
         run: npm run lint
