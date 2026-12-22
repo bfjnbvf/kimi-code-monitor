@@ -74,7 +74,7 @@ npm run pack
 1. **版本与构建**：对齐 `manifest.json`、`package.json`、`package-lock.json`、`CHANGELOG.md`、`components/*/component.json`、`components/*/CHANGELOG.md`、`skill/MAINTENANCE.md` 等版本，运行 `npm run lint`、`npm test`。
 2. **生成发行目录与注册表**：运行 `npm run pack`，更新 `releases/<id>/` 下的 ZIP、`releases/registry.json`（含最新 URL、哈希与内嵌 changelog）和 `SHA256SUMS`。
 3. **提交到 main**：把源码、`releases/` 产物与 `releases/registry.json` 一并提交并推送到 `main`；新版技能与插件立即通过 raw 地址生效。
-4. **过渡 Release（仅旧版技能过渡需要）**：为 v4.0.0 创建 GitHub Release 并上传 9 个 ZIP 与 `SHA256SUMS`，让仍在技能 14.x 的用户可以通过 `skill/MAINTENANCE.md` 中的下载地址自动升级；之后版本无需再创建 Release。
+4. **过渡 Release（仅旧版技能过渡需要）**：为 v4.0.0 创建 GitHub Release 并上传 9 个 ZIP 与 `SHA256SUMS`，让仍在技能 14.x 的用户可以通过 `skill/MAINTENANCE.md` 中的下载地址自动升级；之后版本无需再创建 Release。不创建新过渡 Release 的组件单发版本，`MAINTENANCE.md` 里的 `skill-download` / `patch-download` 必须保持指向真实存在的 `v4.0.0` 过渡地址，不要改成未上传的新版本 Release URL（旧版技能会按它下载并出现 404）。
 
 ## 发布检查清单
 
@@ -84,3 +84,11 @@ npm run pack
 - 技能包仅含技能本体与插件 reference 文档，不含任何插件程序文件。
 - `releases/registry.json` 的 `url` 均指向仓库 `releases/` 目录的 raw 地址，`sha256` 与实际 ZIP 一致，`changelog` 为最新 10 个版本的完整内容。
 - CLI HUD 安装与卸载见 `docs/CLI-HUD.md`；组件规范见 `docs/COMPONENTS.md`；不要把源码包当成发行包。
+
+## 下一版清理备忘（去旧兼容与单组件升版简化）
+
+- **下一版本目标**：确认旧用户迁移完成后，直接移除旧时代兼容，不再维护过渡逻辑：
+  - 删除 `skill/MAINTENANCE.md` 的 `skill-download` / `patch-download`（及仅为旧过渡保留的 `patch-version` 强绑定），清理 `skill/scripts/check-update.mjs` 中已无运行时调用的 `parseMaintenance` / `decideUpdate` 遗留函数与 `tests/update-check.test.js` 对应旧用例；
+  - 组件版本唯一真源改为 `components/<id>/component.json`，`kcm/VERSION`、注册表 `version`、组件 zip 文件名（含 `skill` 组件 zip 名，不再用根 `manifest.version`）全部由它派生，去掉根版本与各组件版本的强制一致测试；
+  - 提供单组件升版脚本：只重打目标组件 zip、只更新 `releases/registry.json` 中对应一项（避免全量重打导致未升版的 `skill` 等组件哈希漂移），并支持一键本机安装测试（固定配对 `KCM_REGISTRY_FILE` 与 `KCM_PACKAGE_ROOT`，避免误取远端注册表或旧 zip）。
+- **清理完成前的铁律**：不新建 GitHub Release 的组件单发只改 `releases/` 下对应文件；`MAINTENANCE.md` 的 `skill-download` / `patch-download` 与手动下载文档中的 Release 链接必须保持指向真实存在的过渡地址（当前 `v4.0.0`），绝不能改成尚未上传的新版本 Release 链接，否则 v14 老用户会因远端 `skill-version` 更高而优先走旧下载流程并遭遇 404。

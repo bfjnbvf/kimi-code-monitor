@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { monthlyQuota, isMonthlyPlan, selectQuotaPeriod } from '../src/quota-plans.js';
+import { monthlyQuota, monthlyTotalQuota, isMonthlyPlan, weeklyQuota } from '../src/quota-plans.js';
 
 const monthTotal = { usedRatio: 0.4988, resetAt: '2026-11-26T00:00:00Z' };
 const monthCode = { usedRatio: 0.4046, resetAt: '2026-11-26T00:00:00Z' };
@@ -15,7 +15,7 @@ test('新套餐真实形状：monthTotal 优先，缺少周字段时判为月套
   assert.equal(isMonthlyPlan(usages), true);
 });
 
-test('缺少 monthTotal 时回退 monthCode', () => {
+test('缺少 monthTotal 时 monthlyQuota 回退 monthCode（供 HUD 兼容）', () => {
   assert.deepEqual(monthlyQuota({ monthCode }), monthCode);
   assert.equal(isMonthlyPlan({ monthCode }), true);
 });
@@ -31,17 +31,25 @@ test('旧套餐、月周并存、缺月字段和无效月比例都不会误判�
   }
 });
 
-
-test('共享选择器覆盖现代周额度、旧式周额度和月周并存', () => {
+test('weeklyQuota 兼容 camelCase、snake_case 与旧式 usage，非法值返回 null', () => {
   const resetAt = '2026-11-26T00:00:00Z';
-  assert.deepEqual(selectQuotaPeriod({ limit7d: { usedRatio: 0.392, resetAt } }), {
-    period: 'week', usedRatio: 0.392, resetAt
-  });
-  assert.deepEqual(selectQuotaPeriod({ usage: { used: 39.2, limit: 100, resetTime: resetAt } }), {
-    period: 'week', usedRatio: 0.392, resetAt
-  });
-  assert.deepEqual(selectQuotaPeriod({ monthTotal, limitWeek: { usedRatio: 0.25, resetAt } }), {
-    period: 'week', usedRatio: 0.25, resetAt
-  });
-  assert.equal(selectQuotaPeriod({ monthTotal: { usedRatio: 'invalid' } }), null);
+  assert.deepEqual(weeklyQuota({ limit7d: { usedRatio: 0.392, resetAt } }), { usedRatio: 0.392, resetAt });
+  assert.deepEqual(weeklyQuota({ limit_7d: { used_ratio: 0.0357, reset_time: resetAt } }), { usedRatio: 0.0357, resetAt });
+  assert.deepEqual(weeklyQuota({ usage: { used: 39.2, limit: 100, resetTime: resetAt } }), { usedRatio: 0.392, resetAt });
+  assert.equal(weeklyQuota({ limit_7d: { used_ratio: '' } }), null);
+  assert.equal(weeklyQuota({}), null);
+});
+
+test('monthlyTotalQuota 只取月总额（camelCase 或 snake_case），绝不回退到 monthCode', () => {
+  const reset_time = '2026-12-30T09:45:43Z';
+  const snake = {
+    limit_month_total: { used_ratio: 0.6164, reset_time },
+    limit_month_code: { used_ratio: 0.5088, reset_time }
+  };
+  assert.deepEqual(monthlyTotalQuota(snake), { usedRatio: 0.6164, resetAt: reset_time });
+  assert.deepEqual(monthlyTotalQuota({ monthTotal }), monthTotal);
+  assert.equal(monthlyTotalQuota({ monthCode }), null);
+  assert.equal(monthlyTotalQuota({ limit_month_code: { used_ratio: 0.5088 } }), null);
+  assert.equal(monthlyTotalQuota({ limit_month_total: { used_ratio: '' } }), null);
+  assert.equal(monthlyTotalQuota({ limit_month_total: { used_ratio: -0.1 } }), null);
 });

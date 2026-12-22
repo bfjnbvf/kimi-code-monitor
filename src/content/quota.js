@@ -2,22 +2,23 @@
  * 额度与授权域
  *
  * 职责边界：
- * - 经 background 拉取 5h/本周额度与加油包余额，驱动渲染层更新。
+ * - 经 background 拉取 5h/本周/本月额度与加油包余额，驱动渲染层更新。
  * - 未授权状态的横幅与状态灯联动；设备授权流程的启动。
  * - 状态读 panel-state.js，DOM 写渲染层/结构层，不直接碰 WS 与会话。
  */
 
 import { quotaPercentage } from '../metrics.js';
-import { selectQuotaPeriod } from '../quota-plans.js';
+import { monthlyTotalQuota, weeklyQuota } from '../quota-plans.js';
 import { panel, quotaPollingWanted } from './panel-state.js';
 import { toNumber, parseResetTime } from './utils.js';
 import {
   updateBalance,
   updateProgress,
   updateResetText,
+  renderMonthlyQuota,
   setAgentStatus
 } from './render.js';
-import { setConnectionHint, maybeShowGuide } from './widget-structure.js';
+import { setConnectionHint, maybeShowGuide, setWeeklyQuotaAvailable } from './widget-structure.js';
 import { t } from '../i18n.js';
 
 let oauthStarting = false;
@@ -57,12 +58,15 @@ export async function fetchQuota(force = false, { allowStale = false } = {}) {
 
     const usages = response.data?.data?.quota?.usages || response.data?.quota?.usages
       || response.data?.usages || response.data;
-    const period = selectQuotaPeriod(usages);
-    if (period) {
-      panel.quotaPeriod = period.period;
-      updateProgress('week', period.usedRatio * 100);
-      updateResetText('week', parseResetTime(period.resetAt));
+    const week = weeklyQuota(usages);
+    setWeeklyQuotaAvailable(Boolean(week));
+    if (week) {
+      updateProgress('week', week.usedRatio * 100);
+      updateResetText('week', parseResetTime(week.resetAt));
     }
+
+    panel.lastMonthQuota = monthlyTotalQuota(usages);
+    renderMonthlyQuota();
 
     const fiveHour = response.data?.limits?.find(
       (item) => toNumber(item?.window?.duration) === 300

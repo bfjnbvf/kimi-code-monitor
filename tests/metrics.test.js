@@ -234,7 +234,9 @@ test('Widget 配置：空输入与垃圾输入都回落到默认配置', () => {
 test('Widget 配置：默认布局（标题行隐藏作备份、宠物沉底置顶、额度沉底）', () => {
   const config = defaultWidgetConfig();
   assert.deepEqual(config.orderFull, ['input', 'cache', 'output', 'speed', 'usageChart']);
-  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaWeek']);
+  assert.equal(config.version, 4);
+  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaWeek', 'quotaMonth']);
+  assert.deepEqual(config.modules.quotaMonth, { show: 'mini', span: 2, pace: true, resetFormat: 'countdown' });
   assert.deepEqual(config.orderHidden, ['header', 'duration', 'external', 'agents']);
   assert.deepEqual(config.modules.header, {
     show: 'hidden', span: 2, stat: 'balance', dataLink: 'subscription'
@@ -255,7 +257,7 @@ test('Widget 配置：v1 独立 header 配置迁移为模块', () => {
   assert.deepEqual(config.modules.header, {
     show: 'mini', span: 2, stat: 'daily', dataLink: 'console'
   });
-  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaWeek', 'header']);
+  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaWeek', 'header', 'quotaMonth']);
   assert.deepEqual(config.orderFull, ['input', 'cache', 'output', 'speed', 'usageChart']);
   // 非法迁移值回落默认
   const broken = normalizeWidgetConfig({ header: { showInMini: 'yes', balanceLink: 'https://evil.example' } });
@@ -335,7 +337,7 @@ test('Widget 配置：order 数组与显隐状态强制一致（含隐藏区）'
     orderMini: ['quota5h', 'quotaWeek']
   });
   assert.deepEqual(config.orderFull, ['cache', 'output', 'speed', 'usageChart']);
-  assert.deepEqual(config.orderMini, ['quotaWeek', 'pet', 'input']);
+  assert.deepEqual(config.orderMini, ['quotaWeek', 'pet', 'input', 'quotaMonth']);
   assert.deepEqual(config.orderHidden, ['header', 'duration', 'external', 'agents', 'quota5h']);
 
   // 存储顺序优先于默认顺序；未知 id 被剔除；缺漏的补在末尾
@@ -344,7 +346,46 @@ test('Widget 配置：order 数组与显隐状态强制一致（含隐藏区）'
     orderMini: ['quotaWeek', 'quota5h']
   });
   assert.deepEqual(reordered.orderFull, ['speed', 'output', 'cache', 'input', 'usageChart']);
-  assert.deepEqual(reordered.orderMini, ['quotaWeek', 'quota5h', 'pet']);
+  assert.deepEqual(reordered.orderMini, ['quotaWeek', 'quota5h', 'pet', 'quotaMonth']);
+});
+
+test('Widget 配置：v3 → v4 只在固定区末尾追加全宽月卡，原有布局不动，v4 手动设置随后生效', () => {
+  const legacy = normalizeWidgetConfig({
+    version: 3,
+    modules: {
+      pet: { show: 'hidden' },
+      cache: { show: 'hidden', span: 1 },
+      output: { show: 'hidden', span: 1 },
+      usageChart: { show: 'hidden', span: 2 },
+      speed: { show: 'full', span: 1 },
+      quotaWeek: { show: 'full', span: 2 },
+      input: { show: 'mini', span: 1 },
+      quotaMonth: { show: 'hidden', span: 1 }
+    },
+    orderFull: ['quotaWeek', 'speed'],
+    orderMini: ['input', 'quota5h'],
+    orderHidden: ['pet', 'quotaMonth']
+  });
+  assert.equal(legacy.version, 4);
+  assert.deepEqual(legacy.modules.quotaMonth, {
+    show: 'mini', span: 2, pace: true, resetFormat: 'countdown'
+  });
+  // 原有 orderFull / orderMini 成员相对顺序与显隐不变，月卡固定排末尾
+  assert.deepEqual(legacy.orderFull, ['quotaWeek', 'speed']);
+  assert.deepEqual(legacy.orderMini, ['input', 'quota5h', 'quotaMonth']);
+  assert.equal(legacy.modules.input.show, 'mini');
+  assert.equal(legacy.modules.quotaWeek.show, 'full');
+  assert.equal(legacy.modules.pet.show, 'hidden');
+  assert.ok(!legacy.orderHidden.includes('quotaMonth'));
+
+  const manual = normalizeWidgetConfig({
+    ...legacy,
+    modules: { ...legacy.modules, quotaMonth: { show: 'hidden', span: 1, monthSource: 'code' } }
+  });
+  assert.deepEqual(manual.modules.quotaMonth, {
+    show: 'hidden', span: 1, pace: true, resetFormat: 'countdown'
+  });
+  assert.ok(!manual.orderMini.includes('quotaMonth'));
 });
 
 test('Widget 配置：额度模块 pace 开关与消耗量统计范围', () => {
@@ -421,7 +462,7 @@ test('Widget 配置：order 数组含重复 id 时去重，缺漏仍补在末尾
     orderMini: ['pet', 'pet', 'quota5h']
   });
   assert.deepEqual(config.orderFull, ['speed', 'output', 'cache', 'input', 'usageChart']);
-  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaWeek']);
+  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaWeek', 'quotaMonth']);
 });
 
 

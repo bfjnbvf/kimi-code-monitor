@@ -35,7 +35,8 @@ import {
   usageHourKey
 } from '../metrics.js';
 import { stepEventKey } from '../transcript.js';
-import { selectQuotaPeriod } from '../quota-plans.js';
+import { monthlyTotalQuota, weeklyQuota } from '../quota-plans.js';
+import { setWeeklyQuotaAvailable } from '../content/widget-structure.js';
 import { noteStepUsage, mergeDaily, hasAccumulated, accumulatedRevision } from './accumulate.js';
 import { summarizeStatus, STATUS_LONG } from './status-copy.js';
 import { t } from '../i18n.js';
@@ -59,7 +60,8 @@ import {
   renderExternal,
   updateBalance,
   updateProgress,
-  updateResetText
+  updateResetText,
+  renderMonthlyQuota
 } from '../content/render.js';
 import {
   petBeginTurn,
@@ -352,12 +354,14 @@ function handleQuota(msg) {
     if (Number.isFinite(ratio)) updateProgress('5h', ratio * 100);
     updateResetText('5h', parseResetTime(fiveHour.resetAt));
   }
-  const period = selectQuotaPeriod(quota);
-  if (period) {
-    panel.quotaPeriod = period.period;
-    updateProgress('week', period.usedRatio * 100);
-    updateResetText('week', parseResetTime(period.resetAt));
+  const week = weeklyQuota(quota);
+  setWeeklyQuotaAvailable(Boolean(week));
+  if (week) {
+    updateProgress('week', week.usedRatio * 100);
+    updateResetText('week', parseResetTime(week.resetAt));
   }
+  panel.lastMonthQuota = monthlyTotalQuota(quota);
+  renderMonthlyQuota();
   /* 余额双源（两边形状不同，boosterBalanceYuan 都认）：
    * - msg.extraUsage **为真值对象** = kap 给了活余额（balanceCents，单位分）；
    * - quota.wallet = wallet.js 快照（web API 形状，安装时 / 技能「刷新余额」写入）。

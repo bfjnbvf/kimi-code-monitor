@@ -15,12 +15,14 @@ const manifest = JSON.parse(read('manifest.json'));
 const maintenance = read('skill', 'MAINTENANCE.md');
 const field = (name) => maintenance.match(new RegExp(`^${name}:\\s*(.+)$`, 'm'))?.[1].trim();
 
+// 不建 GitHub Release 的组件单发版本只更新 releases/ 目录；手动下载文档与过渡 Release
+// 地址保留指向各自已存在的 Release 版本，但文档内部引用的版本必须自洽。
 function assertCurrentAssetVersions(text, label) {
   const references = text.match(/kimi-code-monitor-(?:web|desktop|cli|skill)-v\d+\.\d+\.\d+\.zip/g) || [];
   assert.ok(references.length > 0, `${label} 应引用版本化发行资产`);
-  for (const asset of references) {
-    assert.ok(asset.endsWith(`-v${manifest.version}.zip`), `${label} 存在过期资产版本：${asset}`);
-  }
+  const versions = [...new Set(references.map((asset) => asset.match(/-v(\d+\.\d+\.\d+)\.zip$/)[1]))];
+  assert.equal(versions.length, 1, `${label} 引用了不一致的资产版本：${versions.join(', ')}`);
+  return versions[0];
 }
 
 test('DESKTOP-PATCH、SKILL-INSTALL 与 CLI-HUD 的资产版本、过渡地址与注册表安装流程一致', () => {
@@ -28,22 +30,27 @@ test('DESKTOP-PATCH、SKILL-INSTALL 与 CLI-HUD 的资产版本、过渡地址�
   const skillInstall = read('docs', 'SKILL-INSTALL.md');
   const cliHud = read('docs', 'CLI-HUD.md');
 
-  assertCurrentAssetVersions(desktop, 'docs/DESKTOP-PATCH.md');
-  assertCurrentAssetVersions(cliHud, 'docs/CLI-HUD.md');
+  const desktopVersion = assertCurrentAssetVersions(desktop, 'docs/DESKTOP-PATCH.md');
+  const cliVersion = assertCurrentAssetVersions(cliHud, 'docs/CLI-HUD.md');
 
-  const desktopAsset = `kimi-code-monitor-desktop-v${manifest.version}.zip`;
-  const skillAsset = `kimi-code-monitor-skill-v${manifest.version}.zip`;
-  const cliAsset = `kimi-code-monitor-cli-v${manifest.version}.zip`;
+  const desktopAsset = `kimi-code-monitor-desktop-v${desktopVersion}.zip`;
+  const cliAsset = `kimi-code-monitor-cli-v${cliVersion}.zip`;
   const expectedDesktopUrl = `https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/${desktopAsset}`;
 
   assert.ok(desktop.includes(expectedDesktopUrl));
-  assert.equal(path.basename(new URL(field('patch-download')).pathname), desktopAsset);
+  const assertTransitionDownload = (value, kind) => {
+    const url = new URL(value);
+    const match = url.pathname.match(/^\/bfjnbvf\/kimi-code-monitor\/releases\/download\/v(\d+\.\d+\.\d+)\/kimi-code-monitor-(?:skill|desktop)-v(\d+\.\d+\.\d+)\.zip$/);
+    assert.ok(match, `${kind} 下载地址应为官方 Release 资产：${value}`);
+    assert.equal(match[1], match[2], `${kind} 下载地址 tag 与文件名版本不一致：${value}`);
+  };
+  assertTransitionDownload(field('patch-download'), 'patch');
   assert.ok(skillInstall.includes('releases/registry.json'));
   assert.ok(skillInstall.includes('`version`、`url`、`sha256`'));
   assert.ok(skillInstall.includes("r['components']['skill']['url']"));
   assert.ok(skillInstall.includes("r['components']['skill']['sha256']"));
   assert.doesNotMatch(skillInstall, /releases\/skill\/kcm-skill-v\d+(?:\.\d+)+\.zip/, '安装文档应从注册表读取技能包地址，不写死版本化 URL');
-  assert.equal(path.basename(new URL(field('skill-download')).pathname), skillAsset);
+  assertTransitionDownload(field('skill-download'), 'skill');
   assert.ok(cliHud.includes(cliAsset));
 
   for (const [label, text] of [['docs/DESKTOP-PATCH.md', desktop], ['docs/SKILL-INSTALL.md', skillInstall], ['docs/CLI-HUD.md', cliHud]]) {

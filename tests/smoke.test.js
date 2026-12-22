@@ -112,8 +112,8 @@ test('smoke：脚本装配后面板出现在侧边栏，包含模块与关键区
   }
 });
 
-test('smoke：Web 月套餐与现代周套餐可在同一额度条双向切换', async () => {
-  const { dom, window } = createPage();
+test('smoke：Web 新套餐自动隐藏周卡并显示月卡，老套餐恢复周卡与月卡并存', async () => {
+  const { window } = createPage();
   const listeners = [];
   const resetAt = new Date(Date.now() + 4 * 86400e3).toISOString();
   const monthResponse = {
@@ -122,7 +122,7 @@ test('smoke：Web 月套餐与现代周套餐可在同一额度条双向切换',
   };
   const weekResponse = {
     ok: true,
-    data: { data: { quota: { usages: { limit7d: { usedRatio: 0.392, resetAt } } } } }
+    data: { data: { quota: { usages: { limit7d: { usedRatio: 0.392, resetAt }, monthTotal: { usedRatio: 0.4988, resetAt } } } } }
   };
   let currentResponse = monthResponse;
   window.chrome.runtime.sendMessage = async (msg) => msg.type === 'quota.fetch' ? currentResponse : { ok: false };
@@ -130,13 +130,76 @@ test('smoke：Web 月套餐与现代周套餐可在同一额度条双向切换',
   try {
     injectScript(window, 'dist/content.js');
     await tick(window, 30);
-    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本月');
-    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '49%');
+    const weekModule = window.document.querySelector('.ksb-module[data-module="quotaWeek"]');
+    assert.equal(weekModule.style.display, 'none');
+    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
+    assert.ok(window.document.querySelector('.ksb-module[data-module="quotaMonth"]').classList.contains('ksb-span-2'));
+
     currentResponse = weekResponse;
     for (const listener of listeners) listener({ type: 'auth.completed' }, {}, () => {});
     await tick(window, 30);
+    assert.equal(weekModule.style.display, '');
     assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
     assert.equal(window.document.getElementById('ksb-week-pct').textContent, '39%');
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
+  } finally {
+    window.close();
+  }
+});
+
+test('smoke：远端真实 snake_case 响应驱动月卡，≡ 菜单无口径选项且可切半宽，缺月总额显示默认空缺', async () => {
+  const { window } = createPage();
+  const listeners = [];
+  const reset_time = new Date(Date.now() + 8 * 86400e3).toISOString();
+  const usages = {
+    limit_5h: { used_ratio: 0.0599, reset_time },
+    limit_7d: { used_ratio: 0.0357, reset_time },
+    limit_month_total: { used_ratio: 0.6164, reset_time },
+    limit_month_code: { used_ratio: 0.5088, reset_time }
+  };
+  const liveShapeResponse = {
+    ok: true,
+    data: {
+      usage: { limit: '100', used: '4', remaining: '96', resetTime: reset_time },
+      limits: [{ window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' }, detail: { limit: '100', used: '6', remaining: '94', resetTime: reset_time } }],
+      usages
+    }
+  };
+  window.chrome.runtime.sendMessage = async (msg) => msg.type === 'quota.fetch' ? liveShapeResponse : { ok: false };
+  window.chrome.runtime.onMessage.addListener = (listener) => listeners.push(listener);
+  try {
+    injectScript(window, 'dist/content.js', { allowSyntheticGestures: true });
+    await tick(window, 30);
+    assert.equal(window.document.getElementById('ksb-5h-pct').textContent, '6%');
+    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
+    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '3%');
+    assert.equal(window.document.getElementById('ksb-month-label').textContent, '本月');
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '61%');
+
+    // 长按进入编辑模式，再点月卡右上角 ≡ 打开模块菜单
+    const widget = window.document.getElementById('ksb-widget');
+    widget.querySelector('.ksb-module[data-module="quotaMonth"]')
+      .dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 5, clientY: 5 }));
+    await tick(window, 560);
+    assert.ok(widget.classList.contains('ksb-editing'), '长按后应进入编辑模式');
+    widget.querySelector('.ksb-module[data-module="quotaMonth"] .ksb-module-badge')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    const menu = window.document.getElementById('ksb-edit-menu');
+    assert.equal(menu.hidden, false, '≡ 菜单应打开');
+    assert.equal(menu.querySelector('[data-kind="monthSource"]'), null, '菜单不应再含 Code/总额口径选项');
+
+    menu.querySelector('[data-kind="span"][data-value="1"]')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    assert.ok(!widget.querySelector('.ksb-module[data-module="quotaMonth"]').classList.contains('ksb-span-2'), '选半宽后月卡不再整宽');
+
+    // 接口未返回月总额时显示默认空缺，即使返回了 monthCode 也不回退
+    delete usages.limit_month_total;
+    for (const listener of listeners) listener({ type: 'auth.completed' }, {}, () => {});
+    await tick(window, 30);
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '--');
+    assert.equal(window.document.getElementById('ksb-month-fill').style.width, '0%');
+    assert.equal(window.document.getElementById('ksb-month-reset').textContent, '');
   } finally {
     window.close();
   }

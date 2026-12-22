@@ -1,5 +1,5 @@
 skill-version: 15.1
-patch-version: 4.0.0
+patch-version: 4.0.1
 repo: https://github.com/bfjnbvf/kimi-code-monitor
 skill-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.0/kimi-code-monitor-skill-v4.0.0.zip
 patch-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.0/kimi-code-monitor-desktop-v4.0.0.zip
@@ -8,7 +8,9 @@ patch-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v
 
 ## 15.1（2026-12-22）
 
-配套补丁 4.0.0：
+配套补丁 4.0.1：
+
+- **配套面板 4.0.1：新增独立「本月」月额度条**：默认整宽显示在面板最底部（读取月总额，向下取整，缺失显示 `--`），新套餐自动隐藏周卡。原有布局不变；不需要或想调整时，**长按面板进入编辑模式即可自行隐藏、拖动位置，或点月卡右上角 ≡ 调成半宽**。月额度不加 80%/95% 预警。
 
 - **运维技能 15.1：客户端更新后整体恢复**：已登记但程序文件或注入缺失的组件明确标记为 `wiped`；新增 `repair --all`，面板优先恢复全部已登记组件，并保持原有开关状态。
 - **配套面板 4.0.0 / 预览增强 0.1.1**：草稿页、独立文件页和会话工作区外的本地文件可通过全局接口预览，文档加载与刷新共用回退路径。

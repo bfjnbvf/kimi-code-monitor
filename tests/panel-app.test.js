@@ -18,7 +18,7 @@ const PAGE_HTML = '<!DOCTYPE html><html><head></head><body></body></html>';
 // 全模块可见的布局配置：默认布局把子代理/耗时/图表收在隐藏区，
 // 需要断言这些模块的用例先把它写进 localStorage
 const VISIBLE_CONFIG = {
-  version: 3,
+  version: 4,
   modules: {
     header: { show: 'full', span: 2, stat: 'balance', balanceLink: 'subscription' },
     input: { show: 'full', span: 1 }, cache: { show: 'full', span: 1 },
@@ -26,13 +26,14 @@ const VISIBLE_CONFIG = {
     duration: { show: 'full', span: 1 },
     quota5h: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
     quotaWeek: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
+    quotaMonth: { show: 'mini', span: 2, pace: true, resetFormat: 'countdown' },
     usageChart: { show: 'full', span: 2, chartRange: 'week' },
     pet: { show: 'mini', span: 2, stat: 'daily', sidebarTidy: true, ballLink: 'none' },
     agents: { show: 'full', span: 2, hiddenAgents: [] },
     external: { show: 'full', span: 1, hiddenAccounts: [] }
   },
   orderFull: ['header', 'input', 'cache', 'output', 'speed', 'duration', 'usageChart', 'agents', 'external'],
-  orderMini: ['pet', 'quota5h', 'quotaWeek'],
+  orderMini: ['pet', 'quota5h', 'quotaWeek', 'quotaMonth'],
   orderHidden: []
 };
 
@@ -1467,7 +1468,7 @@ test('panel-app：协议 2 / 3 订阅失败会关闭连接以触发重连', asyn
   await check(3);
 });
 
-test('panel-app：新套餐把本周模块替换为本月，旧套餐响应恢复本周', async () => {
+test('panel-app：新套餐自动隐藏周卡并显示月卡，老套餐恢复周卡并存，缺月额度时显示默认空缺', async () => {
   const { window } = createPage();
   try {
     setVisibleConfig(window);
@@ -1477,21 +1478,111 @@ test('panel-app：新套餐把本周模块替换为本月，旧套餐响应恢�
     await tick(window);
     const push = (msg) => window.__kcm.push(msg);
     const resetAt = new Date(Date.now() + 20 * 86400e3).toISOString();
+    const weekModule = () => window.document.querySelector('.ksb-module[data-module="quotaWeek"]');
+
     push({ v: 1, type: 'quota', quota: {
       limit5h: { usedRatio: 0.128, resetAt },
       monthTotal: { usedRatio: 0.4988, resetAt },
       monthCode: { usedRatio: 0.4046, resetAt }
     } });
-    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本月');
-    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '49%');
-    assert.ok(window.document.getElementById('ksb-week-reset').textContent.length > 0);
+    assert.equal(weekModule().style.display, 'none');
+    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
+    assert.ok(window.document.getElementById('ksb-month-reset').textContent.length > 0);
+    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), '0');
+
+    push({ v: 1, type: 'quota', quota: {
+      limit5h: { usedRatio: 0.128, resetAt },
+      limit7d: { usedRatio: 0.392, resetAt },
+      monthTotal: { usedRatio: 0.6164, resetAt },
+      monthCode: { usedRatio: 0.5088, resetAt }
+    } });
+    assert.equal(weekModule().style.display, '');
+    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
+    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '39%');
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '61%');
+    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), '1');
 
     push({ v: 1, type: 'quota', quota: {
       limit5h: { usedRatio: 0.128, resetAt },
       limit7d: { usedRatio: 0.392, resetAt }
     } });
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '--');
+    assert.equal(window.document.getElementById('ksb-month-fill').style.width, '0%');
+    assert.equal(window.document.getElementById('ksb-month-reset').textContent, '');
+  } finally {
+    window.close();
+  }
+});
+
+test('panel-app：周月并存时本周卡与本月卡同时显示，兼容 camelCase 与 snake_case 字段', async () => {
+  const { window } = createPage();
+  try {
+    setVisibleConfig(window);
+    const ready = new Promise((resolve) => window.addEventListener('kcm:panel-ready', resolve));
+    injectScript(window, 'dist/panel-app.js');
+    await ready;
+    await tick(window);
+    const push = (msg) => window.__kcm.push(msg);
+    const resetAt = new Date(Date.now() + 20 * 86400e3).toISOString();
+
+    push({ v: 1, type: 'quota', quota: {
+      limit5h: { usedRatio: 0.06, resetAt },
+      limit7d: { usedRatio: 0.0357, resetAt },
+      monthTotal: { usedRatio: 0.6164, resetAt },
+      monthCode: { usedRatio: 0.5088, resetAt }
+    } });
     assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
-    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '39%');
+    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '3%');
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '61%');
+    assert.ok(Math.abs(parseFloat(window.document.getElementById('ksb-month-fill').style.width) - 61.64) < 1e-6);
+
+    push({ v: 1, type: 'quota', quota: {
+      limit_5h: { used_ratio: 0.06, reset_time: resetAt },
+      limit_7d: { used_ratio: 0.0357, reset_time: resetAt },
+      limit_month_total: { used_ratio: 0.75, reset_time: resetAt }
+    } });
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '75%');
+    assert.equal(window.document.getElementById('ksb-month-fill').style.width, '75%');
+  } finally {
+    window.close();
+  }
+});
+
+test('panel-app：预置 v3 老配置升级后原布局不动，底部多出全宽月卡且忽略历史隐藏残留', async () => {
+  const { window } = createPage();
+  try {
+    window.localStorage.setItem('kimi-statusbar.config', JSON.stringify({
+      version: 3,
+      modules: {
+        quotaMonth: { show: 'hidden', span: 1 },
+        input: { show: 'mini', span: 1 },
+        cache: { show: 'hidden', span: 1 },
+        usageChart: { show: 'hidden', span: 2 },
+        quota5h: { show: 'hidden' }
+      },
+      orderFull: ['speed', 'output'],
+      orderMini: ['pet', 'input', 'quotaWeek'],
+      orderHidden: ['quotaMonth', 'quota5h']
+    }));
+    const ready = new Promise((resolve) => window.addEventListener('kcm:panel-ready', resolve));
+    injectScript(window, 'dist/panel-app.js');
+    await ready;
+    await tick(window, 10);
+
+    const widget = window.document.getElementById('ksb-widget');
+    const idsIn = (selector) => [...widget.querySelectorAll(selector)].map((el) => el.dataset.module);
+    assert.deepEqual(idsIn('.ksb-region-full .ksb-module'), ['speed', 'output']);
+    assert.deepEqual(idsIn('.ksb-region-mini .ksb-module'), ['pet', 'input', 'quotaWeek', 'quotaMonth']);
+    assert.equal(widget.querySelector('.ksb-module[data-module="quota5h"]'), null);
+    const monthModule = widget.querySelector('.ksb-module[data-module="quotaMonth"]');
+    assert.ok(monthModule.classList.contains('ksb-span-2'));
+
+    window.__kcm.push({ v: 1, type: 'quota', quota: {
+      monthTotal: { usedRatio: 0.5, resetAt: new Date(Date.now() + 86400e3).toISOString() }
+    } });
+    assert.equal(widget.querySelector('.ksb-module[data-module="quotaWeek"]').style.display, 'none');
+    assert.equal(idsIn('.ksb-region-mini .ksb-module').at(-1), 'quotaMonth');
   } finally {
     window.close();
   }

@@ -1,14 +1,24 @@
 import { quotaPercentage } from './metrics.js';
 
-export function monthlyQuota(usages) {
-  const raw = usages?.monthTotal ?? usages?.monthCode;
-  if (raw?.usedRatio == null || raw.usedRatio === '') return null;
-  const usedRatio = Number(raw.usedRatio);
+function parseRatioEntry(raw) {
+  const rawRatio = raw?.usedRatio ?? raw?.used_ratio;
+  if (rawRatio == null || rawRatio === '') return null;
+  const usedRatio = Number(rawRatio);
   if (!Number.isFinite(usedRatio) || usedRatio < 0) return null;
+  const resetAt = raw?.resetAt ?? raw?.reset_time;
   return {
     usedRatio,
-    resetAt: typeof raw?.resetAt === 'string' ? raw.resetAt : null
+    resetAt: typeof resetAt === 'string' ? resetAt : null
   };
+}
+
+export function monthlyQuota(usages) {
+  return parseRatioEntry(usages?.monthTotal ?? usages?.limit_month_total)
+    ?? parseRatioEntry(usages?.monthCode ?? usages?.limit_month_code);
+}
+
+export function monthlyTotalQuota(usages) {
+  return parseRatioEntry(usages?.monthTotal ?? usages?.limit_month_total);
 }
 
 export function hasWeekQuota(usages) {
@@ -21,13 +31,8 @@ export function isMonthlyPlan(usages) {
 
 export function weeklyQuota(usages) {
   for (const raw of [usages?.limit7d, usages?.limit_7d, usages?.limitWeek, usages?.week]) {
-    if (raw?.usedRatio == null || raw.usedRatio === '') continue;
-    const usedRatio = Number(raw.usedRatio);
-    if (!Number.isFinite(usedRatio) || usedRatio < 0) continue;
-    return {
-      usedRatio,
-      resetAt: typeof raw?.resetAt === 'string' ? raw.resetAt : null
-    };
+    const entry = parseRatioEntry(raw);
+    if (entry) return entry;
   }
   const legacy = usages?.usage;
   const percentage = quotaPercentage(legacy);
@@ -36,10 +41,4 @@ export function weeklyQuota(usages) {
     usedRatio: percentage / 100,
     resetAt: typeof legacy?.resetTime === 'string' ? legacy.resetTime : null
   };
-}
-
-export function selectQuotaPeriod(usages) {
-  if (isMonthlyPlan(usages)) return { period: 'month', ...monthlyQuota(usages) };
-  const week = weeklyQuota(usages);
-  return week ? { period: 'week', ...week } : null;
 }

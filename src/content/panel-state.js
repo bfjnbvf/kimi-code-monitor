@@ -67,7 +67,8 @@ export const panel = {
   // 额度与余额的最近渲染值（结构重建后用于重绘）
   lastQuotaPct: { '5h': null, week: null, month: null },
   quotaResetAt: { '5h': null, week: null, month: null },
-  quotaPeriod: 'week',
+  hasWeeklyQuota: null,
+  lastMonthQuota: null,
   lastWallet: null,
   // 余额快照的写入时间（桌面端余额是快照制，悬停提示要标出它有多旧）
   lastWalletFetchedAt: '',
@@ -232,7 +233,7 @@ export function noteAgentUsage(agentId, model, usage) {
 // 三个额度模块全部隐藏且余额也隐藏时暂停拉取（额度预警通知也随之停用），恢复显示即恢复
 export function quotaPollingWanted() {
   const modules = panel.widgetConfig.modules;
-  const quotaVisible = ['quota5h', 'quotaWeek'].some(
+  const quotaVisible = ['quota5h', 'quotaWeek', 'quotaMonth'].some(
     (id) => modules[id]?.show !== 'hidden'
   );
   // 余额现在是两个数据位的一种口径（stat === 'balance' 才真的显示余额），

@@ -399,10 +399,9 @@ function statusAppearance(status) {
 }
 
 // 模块 id 即排序默认值；header 是标题行（固定整宽，高度与其他模块不同）
-// 注：quotaMonth（本月额度）暂时下线——web token 方案不理想，找到更干净的通路前隐藏
 const WIDGET_MODULE_IDS = [
   'header', 'input', 'cache', 'output', 'speed', 'duration',
-  'quota5h', 'quotaWeek', 'usageChart', 'pet', 'agents', 'external'
+  'quota5h', 'quotaWeek', 'quotaMonth', 'usageChart', 'pet', 'agents', 'external'
 ];
 const WIDGET_SHOW_STATES = ['full', 'mini', 'hidden'];
 const CHART_RANGES = ['day', 'week', 'month'];
@@ -416,7 +415,7 @@ const QUOTA_RESET_FORMATS = ['countdown', 'absolute'];
 
 function defaultWidgetConfig() {
   return {
-    version: 3,
+    version: 4,
     modules: {
       header: { show: 'hidden', span: 2, stat: 'balance', dataLink: 'subscription' },
       input: { show: 'full', span: 1 },
@@ -426,13 +425,14 @@ function defaultWidgetConfig() {
       duration: { show: 'hidden', span: 1 },
       quota5h: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
       quotaWeek: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
+      quotaMonth: { show: 'mini', span: 2, pace: true, resetFormat: 'countdown' },
       usageChart: { show: 'full', span: 2, chartRange: 'week' },
       pet: { show: 'mini', span: 2, stat: 'daily', sidebarTidy: true, ballLink: 'none', cacheHint: false },
       agents: { show: 'hidden', span: 2, hiddenAgents: [] },
       external: { show: 'hidden', span: 1, hiddenAccounts: [] }
     },
     orderFull: ['input', 'cache', 'output', 'speed', 'usageChart'],
-    orderMini: ['pet', 'quota5h', 'quotaWeek'],
+    orderMini: ['pet', 'quota5h', 'quotaWeek', 'quotaMonth'],
     orderHidden: ['header', 'duration', 'external', 'agents']
   };
 }
@@ -457,9 +457,15 @@ function normalizeWidgetConfig(raw) {
   if ((!Number.isFinite(Number(source.version)) || Number(source.version) < 3) && rawModules.pet) {
     rawModules.pet = { ...rawModules.pet, span: 2 };
   }
+  // v3 → v4：一次性在固定区末尾补全宽月卡，忽略历史残留的旧 quotaMonth 开关
+  const preMonthConfig = !Number.isFinite(Number(source.version)) || Number(source.version) < 4;
 
   const modules = {};
   for (const id of WIDGET_MODULE_IDS) {
+    if (id === 'quotaMonth' && preMonthConfig) {
+      modules[id] = { ...defaults.modules.quotaMonth };
+      continue;
+    }
     const fallback = defaults.modules[id];
     const entry = rawModules[id] && typeof rawModules[id] === 'object' ? rawModules[id] : {};
     const normalized = {
@@ -528,11 +534,14 @@ function normalizeWidgetConfig(raw) {
     return stored;
   };
 
+  const orderMini = reconcile(source.orderMini, 'mini', defaults.orderMini)
+    .filter((id) => !preMonthConfig || id !== 'quotaMonth');
+  if (preMonthConfig) orderMini.push('quotaMonth');
   return {
-    version: 3,
+    version: 4,
     modules,
     orderFull: reconcile(source.orderFull, 'full', defaults.orderFull),
-    orderMini: reconcile(source.orderMini, 'mini', defaults.orderMini),
+    orderMini,
     orderHidden: reconcile(source.orderHidden, 'hidden', defaults.orderHidden)
   };
 }
