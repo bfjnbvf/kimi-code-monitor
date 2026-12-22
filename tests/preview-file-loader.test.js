@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
 
-async function loadPreviewModule(fetchImpl) {
+async function loadPreviewModule(fetchImpl, { pathname = '/sessions/session_one' } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-preview-loader-'));
   const outfile = path.join(directory, 'file-loader.mjs');
   await build({
@@ -19,7 +19,7 @@ async function loadPreviewModule(fetchImpl) {
     logLevel: 'silent',
   });
   const dom = new JSDOM('<!DOCTYPE html><html></html>', {
-    url: 'http://127.0.0.1:58627/sessions/session_one',
+    url: `http://127.0.0.1:58627${pathname}`,
   });
   dom.window.fetch = fetchImpl;
   const previousWindow = globalThis.window;
@@ -28,7 +28,10 @@ async function loadPreviewModule(fetchImpl) {
   globalThis.document = dom.window.document;
   const module = await import(pathToFileURL(outfile).href);
   module.installFetchInterceptor();
-  await dom.window.fetch('http://127.0.0.1:58627/api/v1/sessions/session_one/fs:list', {
+  const listUrl = pathname.startsWith('/sessions/')
+    ? 'http://127.0.0.1:58627/api/v1/sessions/session_one/fs:list'
+    : 'http://127.0.0.1:58627/workspace/fs:list';
+  await dom.window.fetch(listUrl, {
     headers: { Authorization: 'Bearer fixture' },
   });
   return {
@@ -98,6 +101,71 @@ test('预览文档执行 10 MB 确认、50 MB 上限与无长度流式中止', a
       () => module.assertDocumentPreviewAllowed(50 * 1024 * 1024 + 1, '/workspace/exact.docx', true),
       module.DocumentSizeError,
     );
+  } finally {
+    cleanup();
+  }
+});
+
+test('草稿页通过全局接口读取、刷新文档并生成媒体地址', async () => {
+  const calls = [];
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (url.includes('/fs:list')) {
+      return new Response(JSON.stringify({ items: [] }), { headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/fs:content')) {
+      return new Response(new Uint8Array([80, 75, 3, 4]), {
+        headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+      });
+    }
+    throw new Error(`草稿页不应调用会话接口：${url}`);
+  };
+  const { module, cleanup } = await loadPreviewModule(fetchImpl, { pathname: '/' });
+  try {
+    const filePath = '/Users/fixture/草稿 表.xlsx';
+    assert.deepEqual(Array.from(await module.loadBytes(filePath)), [80, 75, 3, 4]);
+    assert.deepEqual(Array.from(await module.refreshBytes(filePath)), [80, 75, 3, 4]);
+    const contentCalls = calls.filter((call) => call.url.includes('/fs:content'));
+    assert.equal(contentCalls.length, 2);
+    for (const call of contentCalls) {
+      const url = new URL(call.url);
+      assert.equal(url.origin, 'http://127.0.0.1:58627');
+      assert.equal(url.pathname, '/api/v1/fs:content');
+      assert.equal(url.searchParams.get('path'), filePath);
+      assert.equal(new Headers(call.init.headers).get('authorization'), 'Bearer fixture');
+      assert.equal(call.init.cache, 'no-store');
+    }
+    const mediaUrl = await module.loadMediaUrl('/Users/fixture/视频 1.mp4');
+    assert.equal(new URL(mediaUrl).searchParams.get('path'), '/Users/fixture/视频 1.mp4');
+    assert.equal(calls.filter((call) => call.url.includes('视频')).length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('会话工作区外的绝对路径回退到全局接口', async () => {
+  const calls = [];
+  const fetchImpl = async (input) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('/fs:list')) {
+      return new Response(JSON.stringify({ items: [] }), { headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/fs:read')) {
+      return new Response(JSON.stringify({ error: { code: 'outsideWorkspace' } }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.includes('/fs:content')) return new Response(new Uint8Array([1, 2, 3]));
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  const { module, cleanup } = await loadPreviewModule(fetchImpl);
+  try {
+    assert.deepEqual(Array.from(await module.loadBytes('/Users/fixture/outside.xlsx')), [1, 2, 3]);
+    assert.equal(calls.filter((url) => url.includes('/fs:read')).length, 1);
+    assert.equal(calls.filter((url) => url.includes('/fs:content')).length, 1);
   } finally {
     cleanup();
   }

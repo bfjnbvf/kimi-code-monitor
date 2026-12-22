@@ -1,10 +1,17 @@
-skill-version: 15.0
+skill-version: 15.1
 patch-version: 4.0.0
 repo: https://github.com/bfjnbvf/kimi-code-monitor
 skill-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.0/kimi-code-monitor-skill-v4.0.0.zip
 patch-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.0/kimi-code-monitor-desktop-v4.0.0.zip
 
 # 更新记录
+
+## 15.1（2026-12-22）
+
+配套补丁 4.0.0：
+
+- **运维技能 15.1：客户端更新后整体恢复**：已登记但程序文件或注入缺失的组件明确标记为 `wiped`；新增 `repair --all`，面板优先恢复全部已登记组件，并保持原有开关状态。
+- **配套面板 4.0.0 / 预览增强 0.1.1**：草稿页、独立文件页和会话工作区外的本地文件可通过全局接口预览，文档加载与刷新共用回退路径。
 
 ## 15.0（2026-12-18）
 

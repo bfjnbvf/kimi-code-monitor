@@ -47,8 +47,9 @@ Windows 使用 `<技能目录>\scripts\run.cmd`。加 `--json` 供程序读取�
 
 ## 客户端升级后的恢复
 
-客户端大版本更新可能删除注入文件，但不会删除 `installed.json` 和组件用户数据。面板修复后，按本机记录恢复组件：
+客户端大版本更新可能删除注入文件，但不会删除 `installed.json` 和组件用户数据。运行 `kcmctl.mjs repair --all` 按依赖顺序（panel 优先）恢复所有登记组件，或按组件执行 `repair <组件ID>`：
 
 - 已开启：恢复安装并保持开启；
 - 已关闭：恢复程序但保持关闭；
-- 未安装或已卸载：不自动安装。
+- 未登记（`registered: false`，status 显示 not-installed）或已拒绝（declined）：不自动安装；
+- status 中登记过但 `actual.status` 为 `wiped` 的组件（程序文件缺失或登记开启实际关闭）属于不一致状态，必须修复——这不代表用户没装过。

@@ -62,8 +62,8 @@ description: 管理 Kimi Code Monitor 的用量监控面板、桌面宠物、文
 
 - **步骤**：
   1. 运行 `doctor.mjs` 检查面板状态（恢复检查与处理见 `references/repair.md`），并运行 `kcmctl.mjs status` 查看已安装插件及期望开关。若技能也需要更新，先按「检查更新并升级面板」更新技能并重新读取新文档，再继续修复。
-  2. 运行 `kcmctl.mjs repair panel`；修复范围与恢复规则见 `references/repair.md`。
-  3. 对 `status` 中已安装的插件逐个运行 `kcmctl.mjs repair <插件ID>`：原先开启的继续开启，原先关闭的保持关闭；未安装或已卸载的不自动安装。具体恢复规则见 `references/repair.md`。
+  2. 运行 `kcmctl.mjs repair --all`：按依赖顺序（panel 优先）恢复 `installed.json` 中登记的所有组件；修复范围与恢复规则见 `references/repair.md`。
+  3. 修复范围的判读以登记状态为准：`status` 中登记过（`registered: true`）但 `actual.status` 为 `wiped` 的组件表示装过、程序被客户端更新清除或注入缺失，必须修复；`not-installed`（未登记）或 `declined`（用户拒绝过）的组件不自动安装。原先开启的继续开启，原先关闭的保持关闭。
   4. 再次运行 `doctor.mjs` 和 `kcmctl.mjs status` 确认状态；若修复后面板或插件版本高于修复前，向用户说明本次实际更新内容（见 `references/repair.md` 的版本升级说明）。最后提醒用户重载客户端，并向用户说明客户端升级清除了注入文件，已有数据和素材仍然保留。
 - **注意**：
   - 涉及技能、面板和插件时，沿用更新流程的顺序：先技能、再面板、最后插件。

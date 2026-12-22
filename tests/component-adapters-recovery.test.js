@@ -761,3 +761,94 @@ test('旧版预览独立 install.sh / uninstall.sh 已隔离禁用，不再改�
   assert.equal(fs.readFileSync(path.join(dist, 'kfp', 'kfp.js'), 'utf8'), '// keep');
   assert.equal(fs.readFileSync(`${index}.bak-kfp`, 'utf8'), ORIGINAL_HTML);
 });
+
+test('客户端更新后 wiped 判定与 repair --all：登记组件被清除时报不一致并整体恢复', async (t) => {
+  const work = makeWork(t);
+  const home = path.join(work, 'home');
+  const { app, dist, index } = makeClient(path.join(work, 'client'));
+  const source = makeSourceTree(path.join(work, 'repo'));
+  const panelVersion = JSON.parse(fs.readFileSync(path.join(source, 'panel', 'component.json'), 'utf8')).version;
+  const previewVersion = JSON.parse(fs.readFileSync(path.join(source, 'preview', 'component.json'), 'utf8')).version;
+
+  const panelDir = await makePackagedDir(work, 'panel');
+  fs.writeFileSync(path.join(panelDir, 'kcm', 'VERSION'), `${panelVersion}\n`);
+  const previewDir = await makePackagedDir(work, 'preview');
+  const hash = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const panelZip = path.join(work, 'releases', 'panel', `kcm-panel-v${panelVersion}.zip`);
+  const previewZip = path.join(work, 'releases', 'preview', `kcm-preview-v${previewVersion}.zip`);
+  zipDirectory(panelDir, panelZip);
+  zipDirectory(previewDir, previewZip);
+  const registry = path.join(work, 'registry.json');
+  fs.writeFileSync(registry, JSON.stringify({
+    schemaVersion: 1,
+    repo: 'https://github.com/bfjnbvf/kimi-code-monitor',
+    components: {
+      panel: {
+        version: panelVersion,
+        url: `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/panel/kcm-panel-v${panelVersion}.zip`,
+        sha256: hash(panelZip),
+        changelog: '# 更新记录',
+      },
+      preview: {
+        version: previewVersion,
+        url: `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/preview/kcm-preview-v${previewVersion}.zip`,
+        sha256: hash(previewZip),
+        changelog: '# 更新记录',
+      },
+    },
+  }));
+
+  runCtl(home, source, registry, ['install', 'panel', '--app', app, '--json']);
+  runCtl(home, source, registry, ['install', 'preview', '--app', app, '--json']);
+
+  const statusOf = () => JSON.parse(runCtl(home, source, registry, ['status', '--offline', '--app', app, '--json'])).components;
+  let components = statusOf();
+  assert.equal(components.panel.actual.status, 'enabled');
+  assert.equal(components.preview.actual.status, 'enabled');
+  assert.equal(components.panel.ok, true);
+
+  // 模拟客户端更新：载荷清除 + 原始页面还原
+  fs.rmSync(path.join(dist, 'kcm'), { recursive: true, force: true });
+  fs.rmSync(path.join(dist, 'kfp'), { recursive: true, force: true });
+  fs.writeFileSync(index, ORIGINAL_HTML);
+
+  components = statusOf();
+  assert.equal(components.panel.registered, true, '登记组件必须带 registered 标记');
+  assert.equal(components.panel.actual.status, 'wiped', '客户端在场但程序缺失必须报 wiped');
+  assert.equal(components.panel.actual.wiped, true);
+  assert.equal(components.panel.ok, false);
+  assert.match(components.panel.actual.error, /repair panel/);
+  assert.equal(components.preview.actual.status, 'wiped');
+
+  // 登记开启但注入缺失（载荷在场、标签被还原）也判为 wiped，而不是静默的 disabled
+  fs.mkdirSync(path.join(dist, 'kfp'), { recursive: true });
+  fs.writeFileSync(path.join(dist, 'kfp', 'kfp.js'), '// orphaned payload\n');
+  fs.writeFileSync(path.join(dist, 'kfp', 'VERSION'), `${previewVersion}\n`);
+  components = statusOf();
+  assert.equal(components.preview.actual.status, 'wiped', '注入缺失时应报 wiped 而不是 disabled');
+  assert.equal(components.preview.ok, false);
+
+  // repair --all 按登记状态整体恢复（panel 优先，未登记的 pet 不参与）
+  const repaired = JSON.parse(runCtl(home, source, registry, ['repair', '--all', '--app', app, '--json']));
+  assert.deepEqual(repaired.results.map((r) => r.id), ['panel', 'preview']);
+  assert.ok(repaired.results.every((r) => r.enabled === true));
+
+  components = statusOf();
+  assert.equal(components.panel.actual.status, 'enabled');
+  assert.equal(components.panel.ok, true);
+  assert.equal(components.preview.actual.status, 'enabled');
+  assert.match(fs.readFileSync(index, 'utf8'), /\/kcm\/loader\.js\?v=[a-f0-9]{8}/);
+  assert.match(fs.readFileSync(index, 'utf8'), /\/kfp\/kfp\.js\?v=[a-f0-9]{8}/);
+
+  runCtl(home, source, registry, ['disable', 'preview', '--app', app, '--json']);
+  fs.rmSync(path.join(dist, 'kcm'), { recursive: true, force: true });
+  fs.rmSync(path.join(dist, 'kfp'), { recursive: true, force: true });
+  fs.writeFileSync(index, ORIGINAL_HTML);
+  const repairedDisabled = JSON.parse(runCtl(home, source, registry, ['repair', '--all', '--app', app, '--json']));
+  assert.equal(repairedDisabled.results.find((r) => r.id === 'panel').enabled, true);
+  assert.equal(repairedDisabled.results.find((r) => r.id === 'preview').enabled, false);
+  components = statusOf();
+  assert.equal(components.panel.actual.status, 'enabled');
+  assert.equal(components.preview.actual.status, 'disabled');
+  assert.equal(components.preview.ok, true);
+});

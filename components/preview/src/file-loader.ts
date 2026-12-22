@@ -376,6 +376,28 @@ async function readDocumentResponse(res: Response, filePath: string): Promise<Ui
   return bytes;
 }
 
+function globalContentUrl(endpoint: EndpointContext, filePath: string): string {
+  const url = new URL("/api/v1/fs:content", endpoint.origin);
+  url.searchParams.set("path", filePath);
+  return url.href;
+}
+
+function isAbsoluteFilePath(filePath: string): boolean {
+  return /^(?:\/|[A-Za-z]:)/.test(filePath);
+}
+
+async function readGlobalBytes(endpoint: EndpointContext, filePath: string, refreshing = false): Promise<Uint8Array> {
+  const res = await originalFetch(globalContentUrl(endpoint, filePath), {
+    method: "GET",
+    headers: endpoint.headers,
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(t(refreshing ? "errRefreshFailed" : "errReadFailed", { status: res.status }));
+  const bytes = await readDocumentResponse(res, filePath);
+  if (!bytes.byteLength) throw new Error(t(refreshing ? "errRefreshEmpty" : "errEmptyFile"));
+  return bytes;
+}
+
 async function downloadFullBytes(endpoint: EndpointContext, sessionId: string, filePath: string, relativeHint?: string): Promise<Uint8Array> {
   const candidates: string[] = [];
   if (relativeHint) candidates.push(relativeHint);
@@ -409,13 +431,23 @@ export async function loadBytes(rawPath: string): Promise<Uint8Array> {
 
   const endpoint = apiContext;
   const sessionId = getSessionId();
-  if (!endpoint || !sessionId) throw new Error(t("errNoConnection"));
+  if (!endpoint) throw new Error(t("errNoConnection"));
+  if (!sessionId) {
+    const bytes = await readGlobalBytes(endpoint, filePath);
+    putCache(filePath, bytes);
+    return bytes;
+  }
 
   const res = await originalFetch(`${endpoint.origin}/api/v1/sessions/${encodeURIComponent(sessionId)}/fs:read`, {
     method: "POST",
     headers: { ...endpoint.headers, "Content-Type": "application/json" },
     body: JSON.stringify({ path: filePath }),
   });
+  if (!res.ok && isAbsoluteFilePath(filePath)) {
+    const bytes = await readGlobalBytes(endpoint, filePath);
+    putCache(filePath, bytes);
+    return bytes;
+  }
   if (!res.ok) throw new Error(t("errReadFailed", { status: res.status }));
   const raw = (await res.json()) as {
     path?: string;
@@ -444,7 +476,12 @@ export async function refreshBytes(rawPath: string): Promise<Uint8Array> {
   const filePath = resolveFilePath(rawPath);
   const endpoint = apiContext;
   const sessionId = getSessionId();
-  if (!endpoint || !sessionId) throw new Error(t("errNoConnectionShort"));
+  if (!endpoint) throw new Error(t("errNoConnectionShort"));
+  if (!sessionId) {
+    const bytes = await readGlobalBytes(endpoint, filePath, true);
+    putCache(filePath, bytes);
+    return bytes;
+  }
 
   const res = await originalFetch(`${endpoint.origin}/api/v1/sessions/${encodeURIComponent(sessionId)}/fs:read`, {
     method: "POST",
@@ -452,6 +489,11 @@ export async function refreshBytes(rawPath: string): Promise<Uint8Array> {
     body: JSON.stringify({ path: filePath }),
     cache: "no-store",
   });
+  if (!res.ok && isAbsoluteFilePath(filePath)) {
+    const bytes = await readGlobalBytes(endpoint, filePath, true);
+    putCache(filePath, bytes);
+    return bytes;
+  }
   if (!res.ok) throw new Error(t("errRefreshFailed", { status: res.status }));
   const raw = (await res.json()) as {
     path?: string;
@@ -481,7 +523,12 @@ export async function loadMediaUrl(rawPath: string): Promise<string> {
 
   const endpoint = apiContext;
   const sessionId = getSessionId();
-  if (!endpoint || !sessionId) throw new Error(t("errNoConnection"));
+  if (!endpoint) throw new Error(t("errNoConnection"));
+  if (!sessionId) {
+    const url = globalContentUrl(endpoint, filePath);
+    mediaUrls.set(filePath, url);
+    return url;
+  }
 
   let relativePath = filePath.replace(/^\/+/, "");
   const workspaceMarker = "/workspace/";

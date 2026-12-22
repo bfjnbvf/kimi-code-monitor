@@ -3,10 +3,10 @@
   "repo": "https://github.com/bfjnbvf/kimi-code-monitor",
   "components": {
     "skill": {
-      "version": "15.0",
+      "version": "15.1",
       "url": "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill/kcm-skill-v4.0.0.zip",
-      "sha256": "2d046c8c7781aedf7aec7e56f9ff6132f5e82dad2696bc0d22be64d5dd62636f",
-      "changelog": "# 管理技能更新记录\n\n## v15.0（2026-12-18）\n\n- 技能、面板和组件统一通过 `registry.json` 检查版本、下载产物和汇总更新说明。\n- 新增 `kcmctl.mjs` 生命周期执行器与 `installed.json` 本机状态记录。\n- 支持组件安装、开关、更新、卸载、修复、状态保持和失败回滚。\n- 技能入口按“面板安装与卸载 / 更新与修复 / 插件管理 / 问题诊断”重组，拆分卸载、修复与更新说明并移除独立话术文档；插件专属说明位于 `components/<插件ID>/reference.md`，随技能包分发。\n- 技能包只包含管理技能本体与插件说明文档，不内嵌面板、宠物、预览或搜索的程序文件与载荷；插件只在用户确认安装后按注册表 `url` 下载，安装后直接启用；`pet` 依赖 `panel`，`preview` 与 `search` 可独立安装。\n- `releases/registry.json` 改为仓库发行目录直链与内嵌最新 10 个版本 `changelog`，不再依赖 GitHub Release；运行时只读取注册表与本地 `installed.json`。\n- `installed.json` 改为统一组件状态记录（`enabled / disabled / declined`）；未安装插件询问是否安装，用户拒绝后记录为 `declined` 状态，不再重复展示当前版本。\n- 旧版升级只迁移本机已有面板与宠物的版本、开关和长期素材，不重新下载健康组件；相关代码为一次性兼容代码，后续版本删除。\n- Python 组件支持 Windows 解释器选择并预检 FTS5；全文搜索服务启动失败会中止安装，首次安装后段失败会卸载载荷并清理缓存与登记。"
+      "sha256": "c23995d8e80f7a9acfc677d0749ee7a61f2e0aae8eacb65a9fc3599de2caca5f",
+      "changelog": "# 管理技能更新记录\n\n## v15.1（2026-12-22）\n\n- 客户端更新后，已登记但程序文件或注入缺失的组件会明确标记为 `wiped`，避免被误判为未安装或正常关闭。\n- 新增 `repair --all`，按 `installed.json` 依次恢复已登记组件，面板优先，并保持各组件原有开关状态。\n- 修复安装文档的资产 URL 一致性测试，使其校验注册表驱动的版本、下载地址和 SHA-256 读取流程。\n\n## v15.0（2026-12-18）\n\n- 技能、面板和组件统一通过 `registry.json` 检查版本、下载产物和汇总更新说明。\n- 新增 `kcmctl.mjs` 生命周期执行器与 `installed.json` 本机状态记录。\n- 支持组件安装、开关、更新、卸载、修复、状态保持和失败回滚。\n- 技能入口按“面板安装与卸载 / 更新与修复 / 插件管理 / 问题诊断”重组，拆分卸载、修复与更新说明并移除独立话术文档；插件专属说明位于 `components/<插件ID>/reference.md`，随技能包分发。\n- 技能包只包含管理技能本体与插件说明文档，不内嵌面板、宠物、预览或搜索的程序文件与载荷；插件只在用户确认安装后按注册表 `url` 下载，安装后直接启用；`pet` 依赖 `panel`，`preview` 与 `search` 可独立安装。\n- `releases/registry.json` 改为仓库发行目录直链与内嵌最新 10 个版本 `changelog`，不再依赖 GitHub Release；运行时只读取注册表与本地 `installed.json`。\n- `installed.json` 改为统一组件状态记录（`enabled / disabled / declined`）；未安装插件询问是否安装，用户拒绝后记录为 `declined` 状态，不再重复展示当前版本。\n- 旧版升级只迁移本机已有面板与宠物的版本、开关和长期素材，不重新下载健康组件；相关代码为一次性兼容代码，后续版本删除。\n- Python 组件支持 Windows 解释器选择并预检 FTS5；全文搜索服务启动失败会中止安装，首次安装后段失败会卸载载荷并清理缓存与登记。"
     },
     "panel": {
       "version": "4.0.0",
@@ -24,10 +24,10 @@
       ]
     },
     "preview": {
-      "version": "0.1.0",
-      "url": "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/preview/kcm-preview-v0.1.0.zip",
-      "sha256": "22bc4abd2a6d4726edf968afd3b8153fd7b330d337deeef1050f596862c15d0d",
-      "changelog": "# 文件预览增强更新记录\n\n## v0.1.0（2026-12-18）\n\n- 支持 DOCX、Excel、音频和视频预览及划词引用，直接融入 Kimi Code 原生右侧预览面板；原生预览提示文件过大时同样由本组件接管显示。\n- 文档不超过 10 MB 时自动完整预览，10–50 MB 经用户确认后加载，超过 50 MB 默认使用系统应用打开；未声明长度的下载按流式阈值中止。\n- 音频和视频通过本机下载端点流式播放，不再为生成 Blob URL 完整读入文件。\n- 支持 DOCX 原格式渲染与历史版本对比（DIFF），可查看增删修订并导出带修订记录的修订稿；预览历史与设置默认保留。\n- 支持适应宽度、适应高度、实际大小与自定义缩放，窄面板下底部工具条自动切换紧凑模式。\n- 接入统一组件体系，支持独立安装、开启、关闭、更新、卸载和修复，按需安装后直接启用。"
+      "version": "0.1.1",
+      "url": "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/preview/kcm-preview-v0.1.1.zip",
+      "sha256": "ce11c889ab82d54445df545ef32e1313a0e9e7f662d88033557594790b17e87d",
+      "changelog": "# 文件预览增强更新记录\n\n## v0.1.1（2026-12-22）\n\n- 支持在新建会话草稿页和独立文件页预览文档与媒体，不再因缺少会话 ID 误报本地服务连接失败。\n- 会话内读取工作区外的本地绝对路径失败时，自动回退到全局文件接口；文档刷新使用同一回退路径。\n- 全局读取保留鉴权头、二进制内容、中文与空格路径，以及 10 MB 确认和 50 MB 上限。\n\n## v0.1.0（2026-12-18）\n\n- 支持 DOCX、Excel、音频和视频预览及划词引用，直接融入 Kimi Code 原生右侧预览面板；原生预览提示文件过大时同样由本组件接管显示。\n- 文档不超过 10 MB 时自动完整预览，10–50 MB 经用户确认后加载，超过 50 MB 默认使用系统应用打开；未声明长度的下载按流式阈值中止。\n- 音频和视频通过本机下载端点流式播放，不再为生成 Blob URL 完整读入文件。\n- 支持 DOCX 原格式渲染与历史版本对比（DIFF），可查看增删修订并导出带修订记录的修订稿；预览历史与设置默认保留。\n- 支持适应宽度、适应高度、实际大小与自定义缩放，窄面板下底部工具条自动切换紧凑模式。\n- 接入统一组件体系，支持独立安装、开启、关闭、更新、卸载和修复，按需安装后直接启用。"
     },
     "search": {
       "version": "0.2.0",

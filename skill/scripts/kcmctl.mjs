@@ -714,6 +714,21 @@ async function main() {
     console.log(JSON.stringify({ ok: true, results }, null, 2));
     return;
   }
+  if (args.action === 'repair' && args.all) {
+    const installedAll = migrateInstalled('', args.app);
+    const repairIds = Object.keys(installedAll.components).filter((id) => {
+      if (id === 'skill') return false;
+      const record = installedRecord(installedAll, id);
+      return Boolean(record && record.status !== 'declined');
+    });
+    repairIds.sort((left, right) => (left === 'panel' ? -1 : right === 'panel' ? 1 : 0));
+    const results = [];
+    for (const id of repairIds) {
+      results.push(await lifecycle('repair', id, args.app));
+    }
+    console.log(JSON.stringify({ ok: true, results }, null, 2));
+    return;
+  }
   if (['enable', 'disable', 'uninstall', 'repair'].includes(args.action)) {
     if (!args.id) throw new Error(`请指定组件 ID`);
     const result = await lifecycle(args.action, args.id, args.app);
@@ -741,8 +756,31 @@ async function main() {
   }
   const components = decideComponents(registry, installed);
   for (const id of Object.keys(components)) {
-    if (installedRecord(installed, id)) {
-      components[id] = { ...components[id], ...inspect(id, args.app, '', components[id].local) };
+    const record = installedRecord(installed, id);
+    if (record) {
+      components[id] = { ...components[id], ...inspect(id, args.app, '', components[id].local), registered: true };
+      const actual = components[id].actual;
+      // 登记与实际不一致 = 需要修复：程序文件缺失（客户端更新清除）或登记开启但实际关闭（注入缺失/异常关闭）。
+      // 正常的关闭动作会同步登记记录，因此这两种不一致都不可能是用户的合法 steady state。
+      // not-installed 分支要求 actual.app 在场：适配器在找不到客户端 app 时也报 not-installed，
+      // 只有客户端在场而程序缺失才是 wiped；disabled 分支隐含载荷在场，天然满足该前提。
+      if (record.status !== 'declined' && actual && (
+        (actual.status === 'not-installed' && actual.app)
+        || (record.status === 'enabled' && actual.status === 'disabled')
+      )) {
+        const detail = actual.status === 'disabled'
+          ? '登记为开启，但实际处于关闭状态（注入缺失或被异常关闭）'
+          : `登记为${record.status === 'enabled' ? '开启' : '关闭'}，但程序文件缺失（疑似被客户端更新清除）`;
+        components[id].actual = {
+          ...actual,
+          status: 'wiped',
+          wiped: true,
+          error: actual.error || `组件在 installed.json 中${detail}，运行 kcmctl.mjs repair ${id} 恢复`,
+        };
+        components[id].ok = false;
+      }
+    } else {
+      components[id].registered = false;
     }
   }
   const result = { ok: true, file: installedPath(), components };

@@ -23,7 +23,7 @@ function assertCurrentAssetVersions(text, label) {
   }
 }
 
-test('DESKTOP-PATCH、SKILL-INSTALL 与 CLI-HUD 的资产版本和下载地址与当前清单一致', () => {
+test('DESKTOP-PATCH、SKILL-INSTALL 与 CLI-HUD 的资产版本、过渡地址与注册表安装流程一致', () => {
   const desktop = read('docs', 'DESKTOP-PATCH.md');
   const skillInstall = read('docs', 'SKILL-INSTALL.md');
   const cliHud = read('docs', 'CLI-HUD.md');
@@ -35,12 +35,14 @@ test('DESKTOP-PATCH、SKILL-INSTALL 与 CLI-HUD 的资产版本和下载地址�
   const skillAsset = `kimi-code-monitor-skill-v${manifest.version}.zip`;
   const cliAsset = `kimi-code-monitor-cli-v${manifest.version}.zip`;
   const expectedDesktopUrl = `https://github.com/bfjnbvf/kimi-code-monitor/releases/latest/download/${desktopAsset}`;
-  const expectedSkillUrl = `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill/kcm-skill-v${manifest.version}.zip`;
 
   assert.ok(desktop.includes(expectedDesktopUrl));
   assert.equal(path.basename(new URL(field('patch-download')).pathname), desktopAsset);
-  assert.ok(skillInstall.includes(expectedSkillUrl));
   assert.ok(skillInstall.includes('releases/registry.json'));
+  assert.ok(skillInstall.includes('`version`、`url`、`sha256`'));
+  assert.ok(skillInstall.includes("r['components']['skill']['url']"));
+  assert.ok(skillInstall.includes("r['components']['skill']['sha256']"));
+  assert.doesNotMatch(skillInstall, /releases\/skill\/kcm-skill-v\d+(?:\.\d+)+\.zip/, '安装文档应从注册表读取技能包地址，不写死版本化 URL');
   assert.equal(path.basename(new URL(field('skill-download')).pathname), skillAsset);
   assert.ok(cliHud.includes(cliAsset));
 
