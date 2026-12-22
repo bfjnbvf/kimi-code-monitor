@@ -35,18 +35,20 @@ jobs:
       - name: 构建 + 测试
         run: npm test
 
-      # 四个发行包统一检查可构建且 zip 完整
+      - name: 仓库内 releases 产物校验（已提交的 zip 与 releases/SHA256SUMS）
+        run: shasum -a 256 -c releases/SHA256SUMS
+
+      # 四个发行包统一检查可构建且 zip 完整（for 循环兼容本地并存旧版本 zip 的情况）
       - name: 打包产物可构建性（扩展 / 桌面补丁 / CLI HUD / 技能）
         run: |
           npm run pack
           npm run pack:patch
-          test -s kimi-code-monitor-skill-v*.zip
-          test -s kimi-code-monitor-desktop-v*.zip
-          test -s kimi-code-monitor-cli-v*.zip
-          unzip -t kimi-code-monitor-web-v*.zip >/dev/null
-          unzip -t kimi-code-monitor-desktop-v*.zip >/dev/null
-          unzip -t kimi-code-monitor-skill-v*.zip >/dev/null
-          unzip -t kimi-code-monitor-cli-v*.zip >/dev/null
+          for pattern in 'kimi-code-monitor-skill-v*.zip' 'kimi-code-monitor-desktop-v*.zip' 'kimi-code-monitor-cli-v*.zip' 'kimi-code-monitor-web-v*.zip'; do
+            for f in $pattern; do
+              test -s "$f"
+              unzip -t "$f" >/dev/null
+            done
+          done
           test -s SHA256SUMS
           shasum -a 256 -c SHA256SUMS
 

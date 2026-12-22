@@ -1,5 +1,7 @@
-// 发版纪律守卫：版本号三处一致 + CHANGELOG 顶部条目对应当前版本。
-// 漏改任何一处，npm test 直接失败（发版流程见 docs/HANDOFF.md §八）。
+// 版本真源守卫（解耦后）：
+// - Web 扩展：manifest.json 与 package.json / package-lock 两处一致，根 CHANGELOG 顶部条目对应它（Web 更新日志）。
+// - 组件：5 个组件与 CLI HUD 各自读自己的 component.json / version.json，CHANGELOG 有对应版本条目，不与根版本互绑。
+// - 桥接过渡兼容层（临时，见 docs/RELEASE.md 清理清单）：MAINTENANCE.md 顶部 4 个桥接字段与 release/bridge.json 一致。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,15 +11,17 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
 
-const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
-const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
+const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(ROOT, ...parts), 'utf8'));
+const manifest = readJson('manifest.json');
+const pkg = readJson('package.json');
+const lock = readJson('package-lock.json');
+const bridge = readJson('release', 'bridge.json');
 const maintenance = fs.readFileSync(path.join(ROOT, 'skill', 'MAINTENANCE.md'), 'utf8');
 const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
 
 const maintenanceField = (name) => {
   const m = maintenance.match(new RegExp(`^${name}:\\s*(.+)$`, 'm'));
-  assert.ok(m, `skill/MAINTENANCE.md 缺少 ${name} 字段`);
+  assert.ok(m, `skill/MAINTENANCE.md 缺少字段 ${name}`);
   return m[1].trim();
 };
 
@@ -39,6 +43,15 @@ const topChangelogVersion = () => {
   return m[1];
 };
 
+const escapeRe = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const assertChangelogHasVersion = (text, version, label) => {
+  assert.ok(
+    new RegExp(`^## v?${escapeRe(version)}(?:\\s|[（(])`, 'm').test(text),
+    `${label} 缺少版本 ${version} 的更新记录条目`,
+  );
+};
+
 const isOfficialReleaseDownload = (value) => {
   if (/\\|%2f|%5c|\.\.|%2e/i.test(value)) return false;
   let url;
@@ -47,39 +60,48 @@ const isOfficialReleaseDownload = (value) => {
     /^\/bfjnbvf\/kimi-code-monitor\/releases\/download\/[^/]+\/[^/]+$/.test(url.pathname);
 };
 
-test('发版守卫：manifest 与 package.json 版本一致', () => {
+test('Web 版本守卫：manifest 与 package.json / package-lock 两处一致', () => {
   assert.equal(manifest.version, pkg.version);
-});
-
-test('发版守卫：package-lock 两处版本与 manifest 一致', () => {
   assert.equal(lock.version, manifest.version);
   assert.equal(lock.packages[''].version, manifest.version);
 });
 
-test('发版守卫：MAINTENANCE.md 的 patch-version 与 manifest 一致', () => {
-  assert.equal(maintenanceField('patch-version'), manifest.version);
-});
-
-test('发版守卫：说明书顶条同时对应 skill 与 patch 版本', () => {
-  assert.equal(topUpdateEntry(), maintenanceField('skill-version'));
-  assert.equal(topPatchEntry(), maintenanceField('patch-version'));
-});
-
-test('发版守卫：面板独立升级时顶部条目仍包含面板变更说明', () => {
-  const topEntry = maintenance.split(/^## /m)[1] || '';
-  assert.ok(topEntry.includes(`配套面板 ${manifest.version}`));
-});
-
-test('发版守卫：CHANGELOG 顶部条目版本与 manifest 一致', () => {
+test('Web 版本守卫：根 CHANGELOG 顶部条目对应 manifest.version，且 npm release 脚本存在', () => {
   assert.equal(topChangelogVersion(), `v${manifest.version}`);
+  assert.equal(pkg.scripts.release, 'node scripts/release.mjs');
 });
 
-test('发版守卫：下载地址属于本仓库官方 Release', () => {
+test('组件与 CLI 版本守卫：各自 CHANGELOG 覆盖自己的版本真源，不要求彼此或根版本相等', () => {
+  for (const id of ['skill', 'panel', 'pet', 'preview', 'search']) {
+    const component = readJson('components', id, 'component.json');
+    const componentChangelog = fs.readFileSync(path.join(ROOT, 'components', id, 'CHANGELOG.md'), 'utf8');
+    assertChangelogHasVersion(componentChangelog, component.version, `components/${id}/CHANGELOG.md`);
+  }
+  const cliVersion = readJson('src', 'cli-hud', 'version.json').version;
+  const cliChangelog = fs.readFileSync(path.join(ROOT, 'src', 'cli-hud', 'CHANGELOG.md'), 'utf8');
+  assertChangelogHasVersion(cliChangelog, cliVersion, 'src/cli-hud/CHANGELOG.md');
+});
+
+test('桥接过渡守卫：MAINTENANCE.md 4 个桥接字段与 release/bridge.json 严格一致（临时）', () => {
+  assert.equal(maintenanceField('skill-version'), bridge.skillVersion);
+  assert.equal(maintenanceField('patch-version'), bridge.patchVersion);
+  assert.equal(topUpdateEntry(), bridge.skillVersion);
+  assert.equal(topPatchEntry(), bridge.patchVersion);
+  const topEntry = maintenance.split(/^## /m)[1] || '';
+  assert.ok(topEntry.includes(`配套面板 ${bridge.patchVersion}`));
+
+  const expectedSkillUrl = `https://github.com/bfjnbvf/kimi-code-monitor/releases/download/${bridge.tag}/${bridge.skillAsset}`;
+  const expectedPatchUrl = `https://github.com/bfjnbvf/kimi-code-monitor/releases/download/${bridge.tag}/${bridge.patchAsset}`;
+  assert.equal(maintenanceField('skill-download'), expectedSkillUrl);
+  assert.equal(maintenanceField('patch-download'), expectedPatchUrl);
+});
+
+test('桥接过渡守卫：下载地址属于本仓库官方 Release（临时）', () => {
   assert.ok(isOfficialReleaseDownload(maintenanceField('skill-download')));
   assert.ok(isOfficialReleaseDownload(maintenanceField('patch-download')));
 });
 
-test('发版守卫：下载地址拒绝路径穿越、编码路径与非官方来源', () => {
+test('下载地址安全校验拒绝路径穿越、编码路径与非官方来源', () => {
   for (const value of [
     'https://github.com/bfjnbvf/kimi-code-monitor/releases/download/../../archive/refs/heads/main.zip',
     'https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v3.6.0/%2e%2e%2fmain.zip',

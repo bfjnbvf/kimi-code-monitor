@@ -24,6 +24,7 @@ const CONTENT_MESSAGE_TYPES = new Set([
   'quota.fetch',
   'oauth.start',
   'cli.usage.status',
+  'cli.usage.server.source',
   'cli.usage.refresh',
   'cli.usage.open_settings',
   'external.status',

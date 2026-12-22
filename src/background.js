@@ -37,6 +37,7 @@ import {
 import { getActivePetAsset } from './background/pet.js';
 import {
   getCliUsageStatus,
+  setCliServerSource,
   refreshCliUsage,
   disconnectCliUsage,
   openCliUsageSettings,
@@ -80,6 +81,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     'auth.status': authStatus,
     'auth.clear': clearAuth,
     'cli.usage.status': getCliUsageStatus,
+    'cli.usage.server.source': setCliServerSource,
     'cli.usage.refresh': refreshCliUsage,
     'cli.usage.disconnect': disconnectCliUsage,
     'cli.usage.open_settings': openCliUsageSettings,

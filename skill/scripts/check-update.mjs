@@ -8,6 +8,9 @@ import { decideComponents, extractChangelog, parseRegistry, installedPath } from
 import { migrateInstalled } from './kcmctl.mjs';
 
 const REGISTRY_URL = 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json';
+// 【临时过渡兼容层，到期删除】RELEASE_PATH / isOfficialReleaseDownload / parseMaintenance / decideUpdate
+// 仅保留给过渡期自洽测试与兼容说明；当前 main() 只走 registry.json + installed.json。
+// 删除清单见 docs/RELEASE.md「过渡期结束后的清理清单」。
 const RELEASE_PATH = /^\/bfjnbvf\/kimi-code-monitor\/releases\/download\/[^/]+\/[^/]+$/;
 
 export function compareVersions(left, right) {

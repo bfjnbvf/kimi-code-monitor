@@ -73,25 +73,40 @@ export async function stageSkill({ root = DEFAULT_ROOT, stageDir }) {
 export async function packSkill({
   root = DEFAULT_ROOT,
   outFile,
+  mainOutFile,
   releasesDir = path.join(path.resolve(root), 'releases'),
+  componentOnly = false,
+  updateChecksums = false,
 } = {}) {
   const absoluteRoot = path.resolve(root);
-  const manifest = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'manifest.json'), 'utf8'));
-  const output = path.resolve(outFile || path.join(absoluteRoot, `kimi-code-monitor-skill-v${manifest.version}.zip`));
+  const skillManifest = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'components', 'skill', 'component.json'), 'utf8'));
+  const bridge = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'release', 'bridge.json'), 'utf8'));
+  const mainTarget = outFile
+    ? path.resolve(outFile)
+    : path.resolve(mainOutFile || path.join(absoluteRoot, bridge.skillAsset));
+  const componentZip = path.join(releasesDir, 'skill', `kcm-skill-v${skillManifest.version}.zip`);
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-skill-stage-'));
   try {
     const skillRoot = await stageSkill({ root: absoluteRoot, stageDir });
-    zipDirectory(stageDir, output, { prefix: '' });
-    const entries = readZip(fs.readFileSync(output));
+    fs.mkdirSync(path.dirname(componentZip), { recursive: true });
+    zipDirectory(stageDir, componentZip, { prefix: '' });
+    const entries = readZip(fs.readFileSync(componentZip));
     const invalidComponents = [...entries.keys()].filter((name) => !name.endsWith('/')
       && name.startsWith('kimi-code-monitor/components/')
       && !/^kimi-code-monitor\/components\/[a-z][a-z0-9-]*\/reference\.md$/.test(name));
     if (invalidComponents.length) {
       throw new Error(`技能包只能包含管理技能本体与插件说明文档，不得内嵌插件程序文件：${invalidComponents[0]}`);
     }
-    fs.mkdirSync(path.join(releasesDir, 'skill'), { recursive: true });
-    const componentZip = path.join(releasesDir, 'skill', `kcm-skill-v${manifest.version}.zip`);
-    fs.copyFileSync(output, componentZip);
+    let output = componentZip;
+    if (!componentOnly) {
+      fs.mkdirSync(path.dirname(mainTarget), { recursive: true });
+      fs.copyFileSync(componentZip, mainTarget);
+      output = mainTarget;
+    }
+    if (updateChecksums) {
+      const { updateSha256Sums } = await import('./sha256sums.mjs');
+      updateSha256Sums({ root: absoluteRoot });
+    }
     return { output, componentZip, skillRootName: path.basename(skillRoot) };
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
@@ -100,9 +115,7 @@ export async function packSkill({
 
 if (isMainModule(import.meta.url)) {
   const root = DEFAULT_ROOT;
-  const { output, componentZip } = await packSkill({ root });
-  const { updateSha256Sums } = await import('./sha256sums.mjs');
-  updateSha256Sums({ root });
+  const { output, componentZip } = await packSkill({ root, updateChecksums: true });
   const entries = readZip(fs.readFileSync(output));
   console.log(`已生成 ${path.basename(output)}`);
   console.log(formatZipListing(entries));

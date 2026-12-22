@@ -100,7 +100,7 @@ function setupRuntime(t, { local = {}, session = {}, deviceResponse } = {}) {
   return { local: localArea.data, session: sessionArea.data, createdTabs, updatedTabs, removedTabs };
 }
 
-test('normalizeAuthorizationUrl 接受并规范化官方 https://auth.kimi.com 授权地址', () => {
+test('normalizeAuthorizationUrl 接受并规范化官方授权地址（auth.kimi.com 与 www.kimi.com）', () => {
   assert.equal(
     normalizeAuthorizationUrl('https://auth.kimi.com/activate'),
     'https://auth.kimi.com/activate'
@@ -113,11 +113,16 @@ test('normalizeAuthorizationUrl 接受并规范化官方 https://auth.kimi.com �
     normalizeAuthorizationUrl('HTTPS://AUTH.KIMI.COM:443/activate'),
     'https://auth.kimi.com/activate'
   );
+  assert.equal(
+    normalizeAuthorizationUrl('https://www.kimi.com/code/authorize_device?user_code=ABCD-1234'),
+    'https://www.kimi.com/code/authorize_device?user_code=ABCD-1234'
+  );
 });
 
 test('normalizeAuthorizationUrl 拒绝非 https 协议', () => {
   for (const raw of [
     'http://auth.kimi.com/activate',
+    'http://www.kimi.com/code/authorize_device',
     'javascript:alert(1)',
     'data:text/html,<script>alert(1)</script>',
     'blob:https://auth.kimi.com/1111-2222',
@@ -133,14 +138,19 @@ test('normalizeAuthorizationUrl 拒绝非预期 Kimi 授权主机、仿冒域名
     'https://evil.example.com/activate',
     'https://auth.kimi.com.evil.example.com/activate',
     'https://evil.auth.kimi.com/activate',
+    'https://www.kimi.com.evil.example.com/code/authorize_device',
+    'https://evil.www.kimi.com/code/authorize_device',
     'https://notkimi.com/activate',
     'https://auth.kimi.com@evil.example.com/activate',
     'https://evil.example.com@auth.kimi.com/activate',
-    'https://user:pass@auth.kimi.com/activate',
+    'https://www.kimi.com@evil.example.com/code/authorize_device',
+    'https://user:pass@www.kimi.com/code/authorize_device',
     'https://auth.kimi.com:8443/activate',
+    'https://www.kimi.com:8443/code/authorize_device',
     'https://auth.kimi.com./activate',
+    'https://www.kimi.com./code/authorize_device',
     'https://api.kimi.com/activate',
-    'https://www.kimi.com/activate'
+    'https://code-rc.kimi.com/activate'
   ]) {
     assert.throws(() => normalizeAuthorizationUrl(raw), /不受信任/, raw);
   }
@@ -168,6 +178,17 @@ test('startOAuth 接受 verification_uri_complete 与 verification_uri 回退并
   const second = await startOAuth({ forceNew: true });
   assert.equal(second.ok, true);
   assert.deepEqual(fallback.createdTabs, ['https://auth.kimi.com/activate']);
+  await clearPendingAuthorization({ closeTab: true });
+
+  const currentOfficial = setupRuntime(t, {
+    deviceResponse: {
+      verification_uri: 'https://www.kimi.com/code/authorize_device',
+      verification_uri_complete: 'https://www.kimi.com/code/authorize_device?user_code=CODE-1'
+    }
+  });
+  const third = await startOAuth({ forceNew: true });
+  assert.equal(third.ok, true);
+  assert.deepEqual(currentOfficial.createdTabs, ['https://www.kimi.com/code/authorize_device?user_code=CODE-1']);
 });
 
 test('startOAuth 遇到恶意或缺失的授权地址直接失败：不开标签页、不回退、不写 pending', async (t) => {

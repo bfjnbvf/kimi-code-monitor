@@ -20,7 +20,7 @@ Kimi Code 的用量监控与功能组件，包含桌面客户端组件、Chrome 
 
 ### Chrome / Edge 扩展
 
-1. 从 [Releases](https://github.com/bfjnbvf/kimi-code-monitor/releases) 下载并解压最新的 `kimi-code-monitor-web-v*.zip`。
+1. 从仓库发行目录下载并解压 [kimi-code-monitor-web-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/web/kimi-code-monitor-web-v4.0.1.zip)（无需等待 GitHub Release；哈希可与 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS) 对应行核对）。
 2. 在 `chrome://extensions` 开启开发者模式并加载解压目录。
 3. 打开 `kimi web` 页面。默认端口 `58627` 可直接使用；其他端口在扩展弹窗中点击「在此站点启用」。
 
@@ -30,7 +30,7 @@ Kimi Code 的用量监控与功能组件，包含桌面客户端组件、Chrome 
 
 给 Kimi Code 的终端界面（TUI）底部加一条状态栏，实时显示额度和 token 消耗，相当于桌面面板在终端里的迷你版。需要 Node.js 20+：
 
-1. 从 [Releases](https://github.com/bfjnbvf/kimi-code-monitor/releases) 下载并解压最新的 `kimi-code-monitor-cli-v*.zip`。
+1. 从仓库发行目录下载并解压 [kimi-code-monitor-cli-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kimi-code-monitor-cli-v4.0.1.zip)（哈希见 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)）。
 2. 运行 `node scripts/install-cli-hud.mjs --width 120`（`--width` 是状态栏宽度，按你的终端调）。
 3. 在 Kimi 里执行 `/reload-tui` 或重启窗口，状态栏就出现了。
 

@@ -1,8 +1,10 @@
 skill-version: 15.1
 patch-version: 4.0.1
 repo: https://github.com/bfjnbvf/kimi-code-monitor
-skill-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.0/kimi-code-monitor-skill-v4.0.0.zip
-patch-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.0/kimi-code-monitor-desktop-v4.0.0.zip
+skill-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.1/kimi-code-monitor-skill-v4.0.1.zip
+patch-download: https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.1/kimi-code-monitor-desktop-v4.0.1.zip
+
+<!-- 过渡兼容层（临时）：以上 5 行头字段供 3.x 旧版技能 check-update.mjs 桥接升级使用，与 release/bridge.json 保持一致并整体冻结；日常单目标发版绝不修改本文件。过渡期结束后按 docs/RELEASE.md 清理清单删除。 -->
 
 # 更新记录
 

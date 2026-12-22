@@ -34,8 +34,7 @@ const PET_MANIFEST = readJson('components', 'pet', 'component.json');
 const PREVIEW_MANIFEST = readJson('components', 'preview', 'component.json');
 const SEARCH_MANIFEST = readJson('components', 'search', 'component.json');
 const SKILL_MANIFEST = readJson('components', 'skill', 'component.json');
-const LOCAL_SKILL_VERSION = fs.readFileSync(path.join(ROOT, 'skill', 'MAINTENANCE.md'), 'utf8')
-  .match(/^skill-version:\s*(.+)$/m)[1].trim();
+const LOCAL_SKILL_VERSION = SKILL_MANIFEST.version;
 
 function tempDir(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -246,11 +245,11 @@ test('注册表使用仓库发行目录直链并拒绝非法下载地址', () =>
   try {
     const zip = path.join(root, 'component-test.zip');
     fs.writeFileSync(zip, 'test');
-    const base = registryFor('panel', PACKAGE_VERSION, zip);
+    const base = registryFor('panel', PANEL_MANIFEST.version, zip);
     const release = parseRegistry(base);
     assert.equal(
       packageUrl(release, 'panel'),
-      `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/panel/kcm-panel-v${PACKAGE_VERSION}.zip`,
+      `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/panel/kcm-panel-v${PANEL_MANIFEST.version}.zip`,
     );
     for (const url of [
       'https://github.com/bfjnbvf/kimi-code-monitor/releases/download/v4.0.0/kcm-panel-v4.0.0.zip',
@@ -363,7 +362,7 @@ test('新装组件安装后直接启用：面板与预览均可手动开关', as
     const source = await makeAdapters(root);
     const registry = writeRegistry(root, [
       { id: 'preview', version: PREVIEW_MANIFEST.version, zip: (() => { const z = path.join(root, 'build', 'preview.zip'); zipDirectory(path.join(source, 'preview'), z); return z; })() },
-      { id: 'panel', version: PACKAGE_VERSION, zip: (() => { const z = path.join(root, 'build', 'panel.zip'); zipDirectory(path.join(source, 'panel'), z); return z; })() },
+      { id: 'panel', version: PANEL_MANIFEST.version, zip: (() => { const z = path.join(root, 'build', 'panel.zip'); zipDirectory(path.join(source, 'panel'), z); return z; })() },
     ]);
     fs.mkdirSync(path.join(home, 'kcm'), { recursive: true });
     fs.writeFileSync(path.join(home, 'kcm', 'installed.json'), JSON.stringify({ schemaVersion: 2, components: {} }));
@@ -960,6 +959,46 @@ test('内置技能生命周期：状态/启用/修复/更新可用，关闭与�
     assert.match(fs.readFileSync(path.join(bundle, 'MAINTENANCE.md'), 'utf8'), new RegExp(`^skill-version: ${nextVersion}$`, 'm'));
     assert.equal(fs.readFileSync(path.join(bundle, 'scripts', 'updated.txt'), 'utf8'), 'yes');
     assert.deepEqual(fs.readdirSync(path.join(root, 'skill-bundle')).sort(), ['kimi-code-monitor', 'package.json', 'src']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('桥接头字段冻结时技能独立升版：installed.json 与 status 以 component.json / registry 版本为准', () => {
+  const root = tempDir('kcm-skill-frozen-header-');
+  try {
+    const home = path.join(root, 'home');
+    const localVersion = SKILL_MANIFEST.version;
+    const bundle = makeSkillBundle(root, { skillVersion: localVersion });
+    const ctl = path.join(bundle, 'scripts', 'kcmctl.mjs');
+    fs.mkdirSync(path.join(home, 'kcm'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'kcm', 'installed.json'), JSON.stringify({
+      schemaVersion: 2,
+      components: { skill: { version: localVersion, status: 'enabled' } },
+    }));
+
+    const nextVersion = '99.3';
+    const nextStage = path.join(root, 'next-stage', 'kimi-code-monitor');
+    fs.cpSync(bundle, nextStage, { recursive: true });
+    fs.writeFileSync(path.join(nextStage, 'component.json'), JSON.stringify({ ...SKILL_MANIFEST, version: nextVersion }));
+    const zip = path.join(root, 'build', 'skill-frozen-header.zip');
+    zipDirectory(path.join(root, 'next-stage'), zip);
+    const registry = writeRegistry(root, [{ id: 'skill', version: nextVersion, zip }]);
+
+    const updated = spawnSync(process.execPath, [ctl, 'update', 'skill', '--json'], {
+      env: ctlEnv(home, '', registry), encoding: 'utf8',
+    });
+    assert.equal(updated.status, 0, updated.stderr);
+    assert.deepEqual(readInstalled(home).components.skill, { version: nextVersion, status: 'enabled' });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(bundle, 'component.json'), 'utf8')).version, nextVersion);
+    assert.match(fs.readFileSync(path.join(bundle, 'MAINTENANCE.md'), 'utf8'), new RegExp(`^skill-version: ${localVersion}$`, 'm'));
+
+    const statusRun = spawnSync(process.execPath, [path.join(bundle, 'scripts', 'kcmctl.mjs'), 'status', '--offline', '--json'], {
+      env: ctlEnv(home, '', registry), encoding: 'utf8',
+    });
+    assert.equal(statusRun.status, 0, statusRun.stderr);
+    const status = JSON.parse(statusRun.stdout);
+    assert.equal(status.components.skill.actual.version, nextVersion);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

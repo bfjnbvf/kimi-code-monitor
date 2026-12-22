@@ -66,10 +66,41 @@ function clearDirectoryHandle() {
   return withHandleStore('readwrite', (store) => store.delete(SESSIONS_HANDLE_KEY));
 }
 
-async function permissionState(handle) {
+// Chrome 新版中 MV3 service worker 的 queryPermission 可能长期不 resolve/reject；
+// 超时降级为 'prompt'（表示需用户手势恢复权限），配合状态查询与刷新各自既有的 prompt/granted 分支处理。
+const QUERY_PERMISSION_TIMEOUT_MS = 2_500;
+const REQUEST_PERMISSION_TIMEOUT_MS = 3_000;
+
+function withPermissionTimeout(promise, timeoutMs, timeoutValue) {
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(timeoutValue), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+
+async function permissionState(handle, timeoutMs = QUERY_PERMISSION_TIMEOUT_MS) {
   if (!handle || typeof handle.queryPermission !== 'function') return 'missing';
   try {
-    return await handle.queryPermission({ mode: 'read' });
+    const query = Promise.resolve()
+      .then(() => handle.queryPermission({ mode: 'read' }))
+      .catch(() => 'denied');
+    return await withPermissionTimeout(query, timeoutMs, 'prompt');
+  } catch (error) {
+    return 'denied';
+  }
+}
+
+async function requestReadPermission(handle, timeoutMs = REQUEST_PERMISSION_TIMEOUT_MS) {
+  if (!handle || typeof handle.requestPermission !== 'function') return 'denied';
+  try {
+    const request = Promise.resolve()
+      .then(() => handle.requestPermission({ mode: 'read' }))
+      .catch(() => 'denied');
+    const result = await withPermissionTimeout(request, timeoutMs, 'prompt');
+    return typeof result === 'string' ? result : 'prompt';
   } catch (error) {
     return 'denied';
   }
@@ -484,6 +515,7 @@ const KimiCliUsage = {
   INDEX_VERSION,
   parseUsageLines,
   permissionState,
+  requestReadPermission,
   saveDirectoryHandle,
   scanFile,
   scanSessionsDirectory,
@@ -505,6 +537,7 @@ export {
   INDEX_VERSION,
   parseUsageLines,
   permissionState,
+  requestReadPermission,
   saveDirectoryHandle,
   scanFile,
   scanSessionsDirectory,

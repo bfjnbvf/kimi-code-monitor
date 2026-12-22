@@ -6,9 +6,9 @@
 ● 回复中 DeepSeek V4.1 Flash 思考 high 按需询问    5h 21% ▉░░░ 7d 67% ██▋░    45.2tok/s 缓存 83%    输入 1.2k 输出 856    gabriel
 ```
 
-## 安装（Release zip）
+## 安装（发行 zip）
 
-从 Releases 下载 `kimi-code-monitor-cli-v4.0.0.zip` 与同 Release 的 `SHA256SUMS`，核对清单中该 zip 对应行的 SHA-256（macOS：`shasum -a 256 kimi-code-monitor-cli-v4.0.0.zip`；Windows：`Get-FileHash .\kimi-code-monitor-cli-v4.0.0.zip -Algorithm SHA256`），解压后：
+从仓库发行目录下载 [kimi-code-monitor-cli-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kimi-code-monitor-cli-v4.0.1.zip) 与清单 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)，核对清单中 `releases/cli/kimi-code-monitor-cli-v4.0.1.zip` 对应行的 SHA-256（macOS：`shasum -a 256 kimi-code-monitor-cli-v4.0.1.zip`；Windows：`Get-FileHash .\kimi-code-monitor-cli-v4.0.1.zip -Algorithm SHA256`），解压后：
 
 ```bash
 node scripts/install-cli-hud.mjs --width 120

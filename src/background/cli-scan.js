@@ -4,8 +4,10 @@
  */
 
 import * as KimiCliUsage from '../cli-usage.js';
+import { createServerSessionsHandle, normalizeLoopbackOrigin } from '../cli-server-scan.js';
 import { withStorageLock, updateStorage, failure } from './store.js';
 import { queryKimiWebTabs } from './dynamic-hosts.js';
+import { encryptSecret, decryptSecret } from './vault.js';
 
 /* ---------- 本地 Kimi CLI 长期用量 ----------
  * 目录选择必须在 popup/options 的用户点击中完成；后台只读取已存入 IndexedDB
@@ -14,13 +16,120 @@ let cliUsageScanPromise = null;
 let cliUsageScanProgress = 0;
 const CLI_AUTO_REFRESH_COOLDOWN_MS = 15_000;
 
+const SERVER_SOURCE_STORAGE_KEY = 'kimiCliServerSourceEnc';
+const SERVER_AUTO_DISABLED_KEY = 'kimiCliServerAutoDisabled';
+const SERVER_STATUS_CACHE_TTL_MS = 5_000;
+const SERVER_FAILURE_COOLDOWN_MS = 30_000;
+
+let cachedServerSource; // undefined = 尚未从存储读取；null = 未配置；对象 = 已配置
+let serverSourceLoadPromise = null;
+let serverProbeCache = { ok: false, checkedAt: 0, info: null, promise: null };
+let serverFailureCooldownUntil = 0;
+
+async function loadServerSource() {
+  if (cachedServerSource !== undefined) return cachedServerSource;
+  if (serverSourceLoadPromise) return serverSourceLoadPromise;
+  serverSourceLoadPromise = (async () => {
+    try {
+      const stored = await chrome.storage.local.get(SERVER_SOURCE_STORAGE_KEY);
+      const record = stored[SERVER_SOURCE_STORAGE_KEY];
+      if (record?.origin && record?.tokenEnc) {
+        const token = await decryptSecret(record.tokenEnc);
+        cachedServerSource = { origin: normalizeLoopbackOrigin(record.origin), token: String(token || '') };
+      } else {
+        cachedServerSource = null;
+      }
+    } catch {
+      cachedServerSource = null;
+    }
+    return cachedServerSource;
+  })().finally(() => { serverSourceLoadPromise = null; });
+  return serverSourceLoadPromise;
+}
+
+export async function setCliServerSource(payload = {}) {
+  if (payload?.resume === true) {
+    await chrome.storage.local.set({ [SERVER_AUTO_DISABLED_KEY]: false });
+    return { ok: true };
+  }
+  let origin;
+  try {
+    origin = normalizeLoopbackOrigin(payload?.origin);
+  } catch (error) {
+    return failure(error, 'BAD_REQUEST');
+  }
+  const token = typeof payload?.token === 'string' ? payload.token.slice(0, 4096) : '';
+  if (payload?.explicit !== true) {
+    const stored = await chrome.storage.local.get(SERVER_AUTO_DISABLED_KEY);
+    if (stored[SERVER_AUTO_DISABLED_KEY] === true) return { ok: true, ignored: true };
+  }
+  try {
+    const tokenEnc = await encryptSecret(token);
+    await chrome.storage.local.set({ [SERVER_SOURCE_STORAGE_KEY]: { origin, tokenEnc } });
+    cachedServerSource = { origin, token };
+    serverProbeCache = { ok: false, checkedAt: 0, info: null, promise: null };
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'CLI_SERVER_SOURCE_SAVE_FAILED');
+  }
+}
+
+async function probeServerSource(source) {
+  const now = Date.now();
+  if (!serverProbeCache.promise && now - serverProbeCache.checkedAt < SERVER_STATUS_CACHE_TTL_MS) {
+    return { ok: serverProbeCache.ok, info: serverProbeCache.info };
+  }
+  if (serverProbeCache.promise) return serverProbeCache.promise;
+  serverProbeCache.promise = (async () => {
+    try {
+      const info = await createServerSessionsHandle({ origin: source.origin, token: source.token });
+      serverProbeCache.ok = true;
+      serverProbeCache.info = info;
+    } catch {
+      serverProbeCache.ok = false;
+      serverProbeCache.info = null;
+    }
+    serverProbeCache.checkedAt = Date.now();
+    return { ok: serverProbeCache.ok, info: serverProbeCache.info };
+  })().finally(() => { serverProbeCache.promise = null; });
+  return serverProbeCache.promise;
+}
+
 export async function getCliUsageStatus() {
-  const handle = await KimiCliUsage.getDirectoryHandle().catch(() => null);
-  const permission = await KimiCliUsage.permissionState(handle);
   const stored = await chrome.storage.local.get(KimiCliUsage.STATE_STORAGE_KEY);
   const state = stored[KimiCliUsage.STATE_STORAGE_KEY] || {};
+  const baseStatus = {
+    scanning: Boolean(state.scanning),
+    progress: cliUsageScanPromise != null ? cliUsageScanProgress : null,
+    lastScannedAt: state.lastScannedAt || null,
+    fileCount: Number(state.fileCount) || 0,
+    error: state.error || ''
+  };
+
+  const source = await loadServerSource();
+  if (source && Date.now() >= serverFailureCooldownUntil) {
+    const probe = await probeServerSource(source);
+    if (probe.ok && probe.info) {
+      const sameSource = state.sourceKey === probe.info.sourceKey;
+      return {
+        ok: true,
+        connected: true,
+        canRefresh: true,
+        permission: 'granted',
+        mode: 'server',
+        // sourceKey 与上次扫描不一致（首次接入或换了本地服务）时把 lastScannedAt 置空，促使前端立即触发首次扫描
+        directoryName: sameSource && state.directoryName ? state.directoryName : '.kimi-code',
+        ...baseStatus,
+        lastScannedAt: sameSource ? baseStatus.lastScannedAt : null
+      };
+    }
+  }
+
+  const handle = await KimiCliUsage.getDirectoryHandle().catch(() => null);
+  const permission = await KimiCliUsage.permissionState(handle);
   return {
     ok: true,
+    mode: 'handle',
     // prompt 表示浏览器要求再次点击恢复权限，不等于从未连接。
     // 已有扫描数据仍应展示；真正刷新时 refreshCliUsage 仍会强制要求 granted。
     connected: Boolean(handle) && (
@@ -29,13 +138,81 @@ export async function getCliUsageStatus() {
     canRefresh: Boolean(handle) && permission === 'granted',
     permission,
     directoryName: handle?.name || state.directoryName || '',
-    // MV3：以 chrome.storage 中的 scanning 为准，SW 回收后也能正确反映状态。
-    scanning: Boolean(state.scanning),
-    progress: cliUsageScanPromise != null ? cliUsageScanProgress : null,
-    lastScannedAt: state.lastScannedAt || null,
-    fileCount: Number(state.fileCount) || 0,
-    error: state.error || ''
+    ...baseStatus
   };
+}
+
+async function executeCliScan(rootHandle, { directoryName, sourceKey }) {
+  const startedState = {
+    connected: true,
+    scanning: true,
+    directoryName,
+    sourceKey,
+    lastScannedAt: null,
+    error: ''
+  };
+  const before = await chrome.storage.local.get([
+    KimiCliUsage.INDEX_STORAGE_KEY,
+    KimiCliUsage.STATE_STORAGE_KEY
+  ]);
+  const previousState = before[KimiCliUsage.STATE_STORAGE_KEY] || {};
+  startedState.lastScannedAt = previousState.lastScannedAt || null;
+  await updateStorage(KimiCliUsage.STATE_STORAGE_KEY, () => startedState);
+
+  try {
+    const canReuseIndex = !previousState.sourceKey || previousState.sourceKey === sourceKey;
+    const result = await KimiCliUsage.scanSessionsDirectory(
+      rootHandle,
+      canReuseIndex ? before[KimiCliUsage.INDEX_STORAGE_KEY] : null,
+      (progress) => {
+        cliUsageScanProgress = progress;
+      }
+    );
+    const state = {
+      connected: true,
+      scanning: false,
+      directoryName,
+      sourceKey,
+      lastScannedAt: result.scannedAt,
+      fileCount: result.fileCount,
+      changedFiles: result.changedFiles,
+      skippedFiles: result.skippedFiles || 0,
+      // 部分文件读取失败时透出首个错误，不再显示泛化文案
+      error: result.firstError || ''
+    };
+    await withStorageLock(KimiCliUsage.STATE_STORAGE_KEY, async () => {
+      await chrome.storage.local.set({
+        [KimiCliUsage.DAILY_STORAGE_KEY]: result.daily,
+        [KimiCliUsage.HOURLY_STORAGE_KEY]: result.hourly,
+        [KimiCliUsage.INDEX_STORAGE_KEY]: result.index,
+        [KimiCliUsage.SESSIONS_STORAGE_KEY]: result.sessions,
+        [KimiCliUsage.STATE_STORAGE_KEY]: state
+      });
+      if (result.secondaryModel) {
+        await chrome.storage.local.set({
+          [KimiCliUsage.SECONDARY_MODEL_STORAGE_KEY]: result.secondaryModel
+        });
+      } else {
+        await chrome.storage.local.remove(KimiCliUsage.SECONDARY_MODEL_STORAGE_KEY);
+      }
+    });
+    broadcastCliUsageState('cli.usage.updated');
+    return { ok: true, ...state };
+  } catch (error) {
+    // 失败时保留前次成功扫描的 fileCount，避免 UI 显示归零造成数据清空的错觉
+    const state = {
+      connected: true,
+      scanning: false,
+      directoryName,
+      sourceKey,
+      lastScannedAt: startedState.lastScannedAt,
+      fileCount: Number(previousState.fileCount) || 0,
+      changedFiles: 0,
+      error: error?.message || String(error)
+    };
+    await updateStorage(KimiCliUsage.STATE_STORAGE_KEY, () => state);
+    return failure(error, 'CLI_SCAN_FAILED');
+  }
 }
 
 export function refreshCliUsage(options = {}) {
@@ -50,81 +227,39 @@ export function refreshCliUsage(options = {}) {
         return { ok: true, skipped: true, reason: 'cooldown' };
       }
     }
+
+    const source = await loadServerSource();
+    let serverScanError = null;
+    if (source && Date.now() >= serverFailureCooldownUntil) {
+      const probe = await probeServerSource(source);
+      if (probe.ok && probe.info) {
+        const result = await executeCliScan(probe.info.rootHandle, {
+          directoryName: '.kimi-code',
+          sourceKey: probe.info.sourceKey
+        });
+        if (result.ok) {
+          serverFailureCooldownUntil = 0;
+          return { ...result, mode: 'server' };
+        }
+        serverScanError = new Error(result.error || '本地服务扫描失败');
+      } else {
+        serverScanError = new Error('本地服务连接失败');
+      }
+      // 服务端失败进入短暂冷却，优先尝试旧目录句柄；无句柄时返回失败但保留旧缓存展示
+      serverFailureCooldownUntil = Date.now() + SERVER_FAILURE_COOLDOWN_MS;
+    }
+
     const handle = await KimiCliUsage.getDirectoryHandle().catch(() => null);
-    if (!handle) return failure(new Error('尚未连接本地 Kimi CLI'), 'CLI_NOT_CONNECTED');
+    if (!handle) {
+      return serverScanError
+        ? failure(serverScanError, 'CLI_SERVER_SCAN_FAILED')
+        : failure(new Error('尚未连接本地 Kimi CLI'), 'CLI_NOT_CONNECTED');
+    }
     const permission = await KimiCliUsage.permissionState(handle);
     if (permission !== 'granted') {
       return failure(new Error('需要重新授权本地 sessions 目录'), 'CLI_PERMISSION_REQUIRED');
     }
-
-    const startedState = {
-      connected: true,
-      scanning: true,
-      directoryName: handle.name,
-      lastScannedAt: null,
-      error: ''
-    };
-    const before = await chrome.storage.local.get([
-      KimiCliUsage.INDEX_STORAGE_KEY,
-      KimiCliUsage.STATE_STORAGE_KEY
-    ]);
-    startedState.lastScannedAt = before[KimiCliUsage.STATE_STORAGE_KEY]?.lastScannedAt || null;
-    await updateStorage(KimiCliUsage.STATE_STORAGE_KEY, () => startedState);
-
-    try {
-      const result = await KimiCliUsage.scanSessionsDirectory(
-        handle,
-        before[KimiCliUsage.INDEX_STORAGE_KEY],
-        (progress) => {
-          cliUsageScanProgress = progress;
-        }
-      );
-      const state = {
-        connected: true,
-        scanning: false,
-        directoryName: handle.name,
-        lastScannedAt: result.scannedAt,
-        fileCount: result.fileCount,
-        changedFiles: result.changedFiles,
-        skippedFiles: result.skippedFiles || 0,
-        // 部分文件读取失败（网络盘断连等）时透出首个错误，不再显示泛化文案
-        error: result.firstError || ''
-      };
-      await withStorageLock(KimiCliUsage.STATE_STORAGE_KEY, async () => {
-        await chrome.storage.local.set({
-          [KimiCliUsage.DAILY_STORAGE_KEY]: result.daily,
-          [KimiCliUsage.HOURLY_STORAGE_KEY]: result.hourly,
-          [KimiCliUsage.INDEX_STORAGE_KEY]: result.index,
-          [KimiCliUsage.SESSIONS_STORAGE_KEY]: result.sessions,
-          [KimiCliUsage.STATE_STORAGE_KEY]: state
-        });
-        // 授权了 .kimi-code 根目录且配置了次级模型时才有；
-        // 换目录/清空配置后结果为空，必须移除旧键，避免沿用上一个目录的次级模型
-        if (result.secondaryModel) {
-          await chrome.storage.local.set({
-            [KimiCliUsage.SECONDARY_MODEL_STORAGE_KEY]: result.secondaryModel
-          });
-        } else {
-          await chrome.storage.local.remove(KimiCliUsage.SECONDARY_MODEL_STORAGE_KEY);
-        }
-      });
-      broadcastCliUsageState('cli.usage.updated');
-      return { ok: true, ...state };
-    } catch (error) {
-      // 失败时保留前次成功扫描的 fileCount，避免 UI 显示归零造成数据清空的错觉
-      const previous = before[KimiCliUsage.STATE_STORAGE_KEY] || {};
-      const state = {
-        connected: true,
-        scanning: false,
-        directoryName: handle.name,
-        lastScannedAt: startedState.lastScannedAt,
-        fileCount: Number(previous.fileCount) || 0,
-        changedFiles: 0,
-        error: error?.message || String(error)
-      };
-      await updateStorage(KimiCliUsage.STATE_STORAGE_KEY, () => state);
-      return failure(error, 'CLI_SCAN_FAILED');
-    }
+    return executeCliScan(handle, { directoryName: handle.name, sourceKey: 'handle' });
   })().finally(() => {
     if (cliUsageScanPromise === promise) cliUsageScanPromise = null;
   });
@@ -135,8 +270,14 @@ export function refreshCliUsage(options = {}) {
 export async function disconnectCliUsage() {
   // 先等待进行中的扫描写完，避免断开后被扫描结果“复活”为已连接
   if (cliUsageScanPromise) await cliUsageScanPromise.catch(() => {});
+  // 断开同时暂停本地服务自动接入，避免打开中的页面下一轮自动重新连上
+  await chrome.storage.local.set({ [SERVER_AUTO_DISABLED_KEY]: true });
+  cachedServerSource = null;
+  serverProbeCache = { ok: false, checkedAt: 0, info: null, promise: null };
+  serverFailureCooldownUntil = 0;
   await KimiCliUsage.clearDirectoryHandle().catch(() => {});
   await chrome.storage.local.remove([
+    SERVER_SOURCE_STORAGE_KEY,
     KimiCliUsage.DAILY_STORAGE_KEY,
     KimiCliUsage.HOURLY_STORAGE_KEY,
     KimiCliUsage.INDEX_STORAGE_KEY,

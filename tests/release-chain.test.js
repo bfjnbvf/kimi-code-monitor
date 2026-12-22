@@ -43,6 +43,7 @@ const FIXTURE_FILES = [
   'README.md',
   'LICENSE',
   'docs/CLI-HUD.md',
+  'release/bridge.json',
 ];
 const COMPONENT_IDS = ['skill', 'panel', 'pet', 'preview', 'search'];
 
@@ -291,14 +292,14 @@ test('CLI HUD ZIP：只包含 CLI 运行时、安装器与文档', async (t) => 
 
 test('pack:desktop：不调用系统 zip，桌面补丁包内容完整、install.sh 保留 0755 且 install.cmd 为 CRLF', async (t) => {
   const dir = await makeFixture(t);
-  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  const panelVersion = JSON.parse(fs.readFileSync(path.join(dir, 'components', 'panel', 'component.json'), 'utf8')).version;
   const { env, marker } = sabotageSystemZip(dir);
 
   const { stdout } = await execFileAsync('npm', ['run', 'pack:desktop'], { cwd: dir, env });
   assert.match(stdout, /已生成 kimi-code-monitor-desktop-/);
   assert.equal(fs.existsSync(marker), false, 'pack:desktop 不应调用系统 zip');
 
-  const desktopZip = path.join(dir, `kimi-code-monitor-desktop-v${manifest.version}.zip`);
+  const desktopZip = path.join(dir, `kimi-code-monitor-desktop-v${panelVersion}.zip`);
   const entries = readZip(fs.readFileSync(desktopZip));
   const files = [...entries.values()].filter((entry) => !entry.isDirectory).map((entry) => entry.name).sort();
   assert.deepEqual(files, [
@@ -325,16 +326,16 @@ test('pack:desktop：不调用系统 zip，桌面补丁包内容完整、install
   assert.equal(entries.get('kcm/loader.js').mode & 0o777, 0o644);
   const cmdText = entries.get('install.cmd').data.toString('utf8');
   assert.ok(cmdText.includes('\r\n') && !/(?<!\r)\n/.test(cmdText), 'install.cmd 必须全为 CRLF');
-  assert.equal(entries.get('kcm/VERSION').data.toString('utf8'), `${manifest.version}\n`);
+  assert.equal(entries.get('kcm/VERSION').data.toString('utf8'), `${panelVersion}\n`);
   assert.ok(entries.get('scan.mjs').data.length > 0 && entries.get('kcm/panel-app.js').data.length > 0);
 
   const sums = parseSha256Sums(fs.readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8'));
-  const relativeDesktop = `kimi-code-monitor-desktop-v${manifest.version}.zip`;
+  const relativeDesktop = `kimi-code-monitor-desktop-v${panelVersion}.zip`;
   assert.equal(sums.get(relativeDesktop), sha256File(desktopZip));
 
   // 与 panel 组件包共享同一套面板载荷字节
   await buildComponents({ root: dir });
-  const panelEntries = readZip(fs.readFileSync(path.join(dir, 'releases', 'panel', `kcm-panel-v${manifest.version}.zip`)));
+  const panelEntries = readZip(fs.readFileSync(path.join(dir, 'releases', 'panel', `kcm-panel-v${panelVersion}.zip`)));
   for (const shared of ['install.mjs', 'install.sh', 'install.cmd', 'scan.mjs', 'fetch-wallet.mjs', 'html.js', 'payload.js', 'client-app.mjs', 'kcm/loader.js', 'kcm/panel-app.js', 'kcm/VERSION']) {
     assert.ok(entries.get(shared).data.equals(panelEntries.get(shared).data), `桌面补丁与面板组件的 ${shared} 应一致`);
   }
@@ -349,7 +350,8 @@ test('pack:desktop：不调用系统 zip，桌面补丁包内容完整、install
 
 test('pack:components：无预存技能 ZIP 或 dist-patch 也可独立运行，preview 组件包独立构建 kfp.js，技能包不内嵌插件', async (t) => {
   const dir = await makeFixture(t);
-  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  const bridge = JSON.parse(fs.readFileSync(path.join(dir, 'release', 'bridge.json'), 'utf8'));
+  const skillVersion = JSON.parse(fs.readFileSync(path.join(dir, 'components', 'skill', 'component.json'), 'utf8')).version;
   const stalePath = path.join(dir, 'components', 'preview', 'dist', 'kfp.js');
   fs.mkdirSync(path.dirname(stalePath), { recursive: true });
   fs.writeFileSync(stalePath, '// stale preview bundle');
@@ -358,8 +360,8 @@ test('pack:components：无预存技能 ZIP 或 dist-patch 也可独立运行，
   assert.match(stdout, /已生成组件注册表/);
   assert.notEqual(fs.readFileSync(stalePath, 'utf8'), '// stale preview bundle', '必须先重新构建 preview');
 
-  const skillMainZip = path.join(dir, `kimi-code-monitor-skill-v${manifest.version}.zip`);
-  const skillComponentZip = path.join(dir, 'releases', 'skill', `kcm-skill-v${manifest.version}.zip`);
+  const skillMainZip = path.join(dir, bridge.skillAsset);
+  const skillComponentZip = path.join(dir, 'releases', 'skill', `kcm-skill-v${skillVersion}.zip`);
   const previewZip = path.join(dir, 'releases', 'preview', `kcm-preview-v${JSON.parse(fs.readFileSync(path.join(dir, 'components/preview/component.json'), 'utf8')).version}.zip`);
   const searchZip = path.join(dir, 'releases', 'search', `kcm-search-v${JSON.parse(fs.readFileSync(path.join(dir, 'components/search/component.json'), 'utf8')).version}.zip`);
   for (const file of [skillMainZip, skillComponentZip, previewZip, searchZip]) assert.ok(fs.existsSync(file), file);
@@ -422,8 +424,8 @@ test('SHA256SUMS：完整打包生成 9 项清单，后续单项重打不覆盖�
   const dir = await makeFixture(t);
   await packWeb({ root: dir });
   await packCliHud({ root: dir });
-  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-  const desktopZip = path.join(dir, `kimi-code-monitor-desktop-v${manifest.version}.zip`);
+  const panelVersion = JSON.parse(fs.readFileSync(path.join(dir, 'components', 'panel', 'component.json'), 'utf8')).version;
+  const desktopZip = path.join(dir, `kimi-code-monitor-desktop-v${panelVersion}.zip`);
   await execFileAsync(process.execPath, [path.join(dir, 'scripts', 'build-patch.mjs')], { cwd: dir });
   await buildComponents({ root: dir });
   updateSha256Sums({ root: dir, requireAll: true });
@@ -445,6 +447,19 @@ test('SHA256SUMS：完整打包生成 9 项清单，后续单项重打不覆盖�
   fs.appendFileSync(output, `${'0'.repeat(64)}  kimi-code-monitor-web-v0.0.1.zip\n${'0'.repeat(64)}  releases/pet/kcm-pet-v0.0.1.zip\n`);
   updateSha256Sums({ root: dir });
   assert.deepEqual([...parseSha256Sums(fs.readFileSync(output, 'utf8')).keys()], expected);
+
+  // 作用域局部更新：只替换指定目录的行，不碰其他行，也不重算其他文件哈希
+  const beforeScope = parseSha256Sums(fs.readFileSync(output, 'utf8'));
+  fs.appendFileSync(output, `${'0'.repeat(64)}  releases/pet/kcm-pet-v0.0.0.zip\n`);
+  const petVersion = JSON.parse(fs.readFileSync(path.join(dir, 'components', 'pet', 'component.json'), 'utf8')).version;
+  fs.appendFileSync(path.join(dir, 'releases', 'pet', `kcm-pet-v${petVersion}.zip`), 'new-bytes-for-scope-test');
+  updateSha256Sums({ root: dir, scope: ['releases/pet/'] });
+  const afterScope = parseSha256Sums(fs.readFileSync(output, 'utf8'));
+  assert.equal(afterScope.has('releases/pet/kcm-pet-v0.0.0.zip'), false);
+  for (const [file, hash] of beforeScope) {
+    if (file.startsWith('releases/pet/')) continue;
+    assert.equal(afterScope.get(file), hash, `作用域更新不应改动 ${file}`);
+  }
 
   const petZip = path.join(dir, 'releases', 'pet', `kcm-pet-v${JSON.parse(fs.readFileSync(path.join(dir, 'components/pet/component.json'), 'utf8')).version}.zip`);
   const savedPet = fs.readFileSync(petZip);

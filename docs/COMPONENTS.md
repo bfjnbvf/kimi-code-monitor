@@ -70,6 +70,8 @@ Python 适配器要求 Python 3.9+；全文搜索额外要求 Python SQLite 支�
 
 ## 构建与发布
 
-`node scripts/build-components.mjs` 根据组件清单生成独立 ZIP（写入 `releases/<id>/`）、计算哈希并生成 `releases/registry.json`；运行时直接从仓库 `releases/` 目录下载组件。发布前必须运行完整测试并确认注册表、包内清单和 SHA-256 一致。
+日常单组件发布使用 `npm run release -- <id> --bump patch --note "..."`（`id` 为 `skill` / `panel` / `pet` / `preview` / `search`；`web` 和 `cli` 也可经该命令独立发布）：只重打目标组件 zip（文件名带该组件自身 `component.json` 的版本），只更新 `releases/registry.json` 中对应一项与 `releases/SHA256SUMS` 中目标目录的行，不改动 `skill/MAINTENANCE.md` 过渡头字段，也不需要 GitHub Release。详细参数与 `--install-local` 隔离实测说明见 `docs/RELEASE.md`。
 
-`npm run pack` 仍会生成用于过渡版 Release 和手动安装的 9 个 ZIP 与 `SHA256SUMS`：4 个主资产（Web、桌面补丁、CLI HUD、主技能包）和 5 个组件包（`releases/skill/kcm-skill-vX.Y.Z.zip`、`releases/panel/kcm-panel-vX.Y.Z.zip`、`releases/pet/kcm-pet-vX.Y.Z.zip`、`releases/preview/kcm-preview-vX.Y.Z.zip`、`releases/search/kcm-search-vX.Y.Z.zip`）。`SHA256SUMS` 每行为 `<64 位小写 SHA-256><两个空格><仓库相对 POSIX 路径>` 并按路径排序；新系统运行时以注册表内每个组件的 `url` 和 `sha256` 为准。
+全量构建入口 `node scripts/build-components.mjs` 根据各组件清单生成全部独立 ZIP（写入 `releases/<id>/`）、计算哈希并全量重写 `releases/registry.json`，仅供全量打包或 CI 使用；运行时用 `releases/registry.json` 的 `url` 和 `sha256` 直接从仓库 `releases/` 目录下载组件。
+
+`npm run pack` 用于全量打包与过渡桥接 Release，生成 9 个 ZIP 与根 `SHA256SUMS`：4 个主资产（Web、桌面补丁、CLI HUD、桥接主技能包，各自版本取自对应版本真源或 `release/bridge.json`）和 5 个组件包（`releases/skill/kcm-skill-v<skillVersion>.zip` 等，文件名使用各组件自己的版本号）。根 `SHA256SUMS` 不入库；入库清单是 `releases/SHA256SUMS`，只列 `releases/` 下当前 zip，可直接执行 `shasum -a 256 -c releases/SHA256SUMS` 校验。

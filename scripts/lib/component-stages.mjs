@@ -19,7 +19,7 @@ function forceCrlf(file) {
 }
 
 export async function stagePanelPayload({ root, destination }) {
-  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+  const panelManifest = readComponentManifest(root, 'panel');
   const patch = path.join(root, 'src', 'panel-app', 'patch');
   fs.mkdirSync(path.join(destination, 'kcm', 'pet'), { recursive: true });
 
@@ -70,7 +70,7 @@ export async function stagePanelPayload({ root, destination }) {
   copyFile(path.join(root, 'content.css'), path.join(destination, 'kcm', 'content.css'));
   copyFile(path.join(patch, 'pet-config.js'), path.join(destination, 'kcm', 'pet', 'config.js'));
   fs.cpSync(path.join(root, 'rive'), path.join(destination, 'kcm', 'rive'), { recursive: true });
-  fs.writeFileSync(path.join(destination, 'kcm', 'VERSION'), `${manifest.version}\n`);
+  fs.writeFileSync(path.join(destination, 'kcm', 'VERSION'), `${panelManifest.version}\n`);
   return destination;
 }
 

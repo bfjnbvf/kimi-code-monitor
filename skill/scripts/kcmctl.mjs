@@ -788,7 +788,13 @@ async function main() {
   else printStatus(result);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+// 除 URL 匹配外同时核对入口文件名：skill 打包会把 kcmctl.mjs 作为库内联进 check-update.mjs，
+// 此时内联代码的 import.meta.url 也等于 argv[1]，但入口文件不是 kcmctl.mjs，不能重复执行 kcmctl 的 main()。
+if (
+  process.argv[1] &&
+  path.basename(fs.realpathSync(process.argv[1])) === 'kcmctl.mjs' &&
+  import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href
+) {
   main().catch((error) => {
     console.error(`FAIL  ${error.message}`);
     process.exitCode = 1;

@@ -11,14 +11,14 @@ content 2.js
 .preview.png
 .popup-preview.png
 
-# 打包产物
-SHA256SUMS
+# 打包产物（根 SHA256SUMS 不入库；releases/SHA256SUMS 作为仓库内校验清单入库）
+/SHA256SUMS
 kimi-web-status-bar-v*.zip
 .preview-*.html
 
-# 打包产物（zip 归档目录 + 根目录新生成的 zip）
+# 打包产物（zip 归档目录 + 根目录新生成的 zip；releases/ 下的版本化 zip 入库）
 dist-archive/
-kimi-code-monitor-*.zip
+/kimi-code-monitor-*.zip
 kimi-code-monitor-v*-unpacked/
 
 # Chrome 加载解包扩展时生成

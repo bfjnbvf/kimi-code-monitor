@@ -61,7 +61,11 @@ export const CLI_EXPECTED_FILES = [
   'scripts/verify-cli-hud.mjs',
 ];
 
-export async function packCliHud({ root = DEFAULT_ROOT } = {}) {
+export function readCliHudVersion(root = DEFAULT_ROOT) {
+  return JSON.parse(fs.readFileSync(path.join(root, 'src', 'cli-hud', 'version.json'), 'utf8')).version;
+}
+
+export async function packCliHud({ root = DEFAULT_ROOT, outFile, updateChecksums = true } = {}) {
   const absoluteRoot = path.resolve(root);
   // 传 realpath 给子进程：build-cli-hud.mjs 的入口判断在 macOS /var -> /private/var 软链下也能成立。
   const realRoot = fs.realpathSync(absoluteRoot);
@@ -71,8 +75,9 @@ export async function packCliHud({ root = DEFAULT_ROOT } = {}) {
     timeout: 120_000,
     killSignal: 'SIGKILL',
   });
-  const { version } = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'manifest.json'), 'utf8'));
-  const output = path.join(absoluteRoot, `kimi-code-monitor-cli-v${version}.zip`);
+  const version = readCliHudVersion(absoluteRoot);
+  const output = outFile ? path.resolve(outFile) : path.join(absoluteRoot, `kimi-code-monitor-cli-v${version}.zip`);
+  fs.mkdirSync(path.dirname(output), { recursive: true });
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-cli-stage-'));
   try {
     for (const relative of CLI_EXPECTED_FILES.filter((name) => name !== 'README.md')) {
@@ -94,7 +99,7 @@ export async function packCliHud({ root = DEFAULT_ROOT } = {}) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
     throw new Error(`CLI HUD 包内容不符合预期：${actual.join(', ')}`);
   }
-  updateSha256Sums({ root: absoluteRoot });
+  if (updateChecksums) updateSha256Sums({ root: absoluteRoot });
   return output;
 }
 

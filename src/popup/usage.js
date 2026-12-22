@@ -443,12 +443,14 @@ import { t } from '../i18n.js';
     showCliError();
     cliConnectBtn.disabled = true;
     try {
+      // 若之前用户点过「断开」暂停了本地服务自动接入，显式点击连接时恢复自动接入
+      await chrome.runtime.sendMessage({ type: 'cli.usage.server.source', payload: { resume: true } }).catch(() => {});
       // 目录句柄持久但读取权限不持久（浏览器重启后失效）：
-      // 有句柄时先直接请求恢复权限，一次点击即可，不必重新选择目录
+      // 有句柄时先直接请求恢复权限（带超时兜底，挂起或超时则改走目录选择器），一次点击即可恢复
       const existing = await KimiCliUsage.getDirectoryHandle().catch(() => null);
       if (existing && typeof existing.requestPermission === 'function') {
         cliConnectBtn.textContent = t('正在恢复授权…');
-        const granted = await existing.requestPermission({ mode: 'read' }).catch(() => 'denied');
+        const granted = await KimiCliUsage.requestReadPermission(existing);
         if (granted === 'granted') {
           await scanCliUsage(true);
           return;

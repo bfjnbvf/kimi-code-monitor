@@ -18,6 +18,7 @@ export function initOAuth(nextHooks) {
 }
 
 const AUTH_HOST = 'https://auth.kimi.com';
+const AUTHORIZATION_ORIGINS = [AUTH_HOST, 'https://www.kimi.com'];
 const DEVICE_AUTH_API = `${AUTH_HOST}/api/oauth/device_authorization`;
 const TOKEN_API = `${AUTH_HOST}/api/oauth/token`;
 const CLIENT_ID = '17e5f671-d194-4dfb-9706-5516cb48c098';
@@ -419,7 +420,8 @@ async function startOAuthInternal(options = {}) {
   };
 }
 
-// 授权页必须是 https 的 Kimi 授权域（与设备授权/令牌接口同源），且不带内嵌凭据；
+// 授权页必须是 https 的 Kimi 授权域（官方已从 auth.kimi.com 迁移到 www.kimi.com，
+// 两者均允许；设备授权/令牌接口仍走 auth.kimi.com），且不带内嵌凭据；
 // 拒绝 http/javascript/data 协议、仿冒域名、非默认端口，避免异常授权响应或
 // 被篡改的 session 缓存把用户带到钓鱼页。
 export function normalizeAuthorizationUrl(rawUrl) {
@@ -434,11 +436,11 @@ export function normalizeAuthorizationUrl(rawUrl) {
   }
   if (
     url.protocol !== 'https:' ||
-    url.origin !== AUTH_HOST ||
+    !AUTHORIZATION_ORIGINS.includes(url.origin) ||
     Boolean(url.username) ||
     Boolean(url.password)
   ) {
-    throw new Error(`设备授权地址不受信任：仅允许 ${AUTH_HOST}`);
+    throw new Error(`设备授权地址不受信任：仅允许 ${AUTHORIZATION_ORIGINS.join(' 或 ')}`);
   }
   return url.href;
 }

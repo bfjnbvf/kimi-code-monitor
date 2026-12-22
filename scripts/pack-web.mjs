@@ -55,7 +55,7 @@ export function assertWebArchive(entries) {
   if (!entries.has('rive/rive.js') || !entries.has('rive/rive.wasm')) throw new Error('Web ZIP 缺少 Rive 运行时');
 }
 
-export async function packWeb({ root = DEFAULT_ROOT, build = true } = {}) {
+export async function packWeb({ root = DEFAULT_ROOT, build = true, outFile, updateChecksums = true } = {}) {
   const absoluteRoot = path.resolve(root);
   if (build) {
     execFileSync(process.execPath, [path.join(absoluteRoot, 'scripts', 'build.mjs')], {
@@ -66,11 +66,12 @@ export async function packWeb({ root = DEFAULT_ROOT, build = true } = {}) {
     });
   }
   const { version } = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'manifest.json'), 'utf8'));
-  const output = path.join(absoluteRoot, `kimi-code-monitor-web-v${version}.zip`);
+  const output = outFile ? path.resolve(outFile) : path.join(absoluteRoot, `kimi-code-monitor-web-v${version}.zip`);
+  fs.mkdirSync(path.dirname(output), { recursive: true });
   const entries = collectWebEntries(absoluteRoot);
   writeZip(output, entries);
   assertWebArchive(readZip(fs.readFileSync(output)));
-  updateSha256Sums({ root: absoluteRoot });
+  if (updateChecksums) updateSha256Sums({ root: absoluteRoot });
   return output;
 }
 

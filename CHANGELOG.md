@@ -2,6 +2,13 @@
 
 ## v4.0.1（2026-12-22）
 
+### 修复
+
+- **Web 本地统计改走 `kimi web` 本地服务接口直读（绕过浏览器目录黑名单）**：在本机 `kimi web` 页面（默认 58627）上自动经官方接口 `meta` / `fs:browse` / `fs:content` 读取本地会话 `wire.jsonl`，不再依赖目录选择器（规避浏览器 159 默认屏蔽家目录隐藏目录的黑名单与 `queryPermission` 挂起）；以 `HEAD` 元信息判变更、`Range` 只拉追加尾部字节复用原增量索引与统计口径，页面加载、回合结束与定时器自动刷新；token 经密钥库加密落盘，本地服务不可用或未找到时自动回退原目录句柄扫描。手动「断开」会暂停自动接入，点「连接本地 CLI」恢复。
+- **本地 CLI 统计权限查询挂起兜底**：`permissionState` 的 `queryPermission({ mode: 'read' })` 增加 2.5 秒超时（超时按 `prompt` 降级并清理计时器），已有扫描数据在 `prompt` 下照常展示且仍要求 `granted` 才执行文件扫描；弹窗 `requestPermission` 经统一超时封装（3 秒超时后落入目录选择器分支，按钮不再永久卡在「正在恢复授权…」）；内容脚本 `cli.usage.status` 消息增加 8 秒超时与重绘兜底，修复「需连接 CLI」锁标不消失和「请求超时，请刷新页面或重启扩展后重试」反复报错。
+- **Chrome 扩展 OAuth 授权页域名兼容**：官方设备授权页已迁移到 `https://www.kimi.com/code/authorize_device`，授权地址白名单在保留 `https://auth.kimi.com` 的同时新增允许 `https://www.kimi.com`（仍为精确 HTTPS origin 匹配并拒绝内嵌凭据/非默认端口），修复点击授权报「设备授权地址不受信任」、无法打开授权页的问题；设备码申请与 token 刷新接口继续走 `auth.kimi.com`。
+- **版本解耦与独立发版基础设施**：Web 扩展、CLI HUD、面板、桌面补丁、宠物、预览、搜索与管理技能各自使用独立版本真源，新增单目标发版脚本 `scripts/release.mjs`（`npm run release -- <目标>`），支持不发 GitHub Release 按仓库直链单独发布；同时保留 `v4.0.1` 桥接 Release 与 `MAINTENANCE.md` 兼容头供 3.x 老用户过渡升级。
+
 ### 新增
 
 - **面板新增独立「本月」月额度条**：复用官方 `/usages` 接口新增的 `usages.limit_month_total` 月总额度字段（同时兼容本地服务 camelCase 与远端 snake_case），默认整宽显示在面板固定区最底部，带重置倒计时与按月窗口计算的匀速参照线，百分比向下取整；接口未返回月总额时显示 `--`，不提供 Code 单项口径以免误读。

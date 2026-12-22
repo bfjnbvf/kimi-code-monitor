@@ -14,13 +14,105 @@ import { allowSensitiveLocalData } from './data-boundary.js';
 
 const CLI_REFRESH_AFTER_TURN_MS = 1_500;
 const CLI_REFRESH_STALE_MS = 60_000;
+// 后台 getCliUsageStatus 内部权限查询已有 ~2.5s 超时；前端仍保留消息超时兜底，防止极端情况下 sendMessage 永久 pending。
+const CLI_STATUS_TIMEOUT_MS = 8_000;
+const CLI_AUTO_POLL_INTERVAL_MS = 30_000;
+const SERVER_SOURCE_SYNC_INTERVAL_MS = 20_000;
+const SERVER_SOURCE_RETRY_INTERVAL_MS = 5_000;
+const SERVER_META_PROBE_TIMEOUT_MS = 3_000;
+const SERVER_CREDENTIAL_KEY = 'kimi-web.server-credential';
 
 let cliRefreshTimer = null;
+let cliAutoPollTimer = null;
+let lastServerSyncAt = 0;
+let lastServerSyncOk = false;
+let serverSyncPromise = null;
 
 let deps = { isDisposed: () => false };
 
+function sendRuntimeMessageWithTimeout(message, timeoutMs = CLI_STATUS_TIMEOUT_MS) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('后台消息请求超时')), timeoutMs);
+  });
+  const request = Promise.resolve().then(() => chrome.runtime.sendMessage(message));
+  return Promise.race([request, timeout]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+
+function sendCliStatusWithTimeout(timeoutMs = CLI_STATUS_TIMEOUT_MS) {
+  return sendRuntimeMessageWithTimeout({ type: 'cli.usage.status' }, timeoutMs);
+}
+
+function readLocalServerToken() {
+  try {
+    const raw = localStorage.getItem(SERVER_CREDENTIAL_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return typeof parsed?.credential === 'string' ? parsed.credential : '';
+  } catch {
+    return '';
+  }
+}
+
+// 在本机 kimi web 页面上探测本地 HTTP 服务可用并把 { origin, token } 上报后台（token 由后台加密落盘）。
+function syncLocalServerSource({ force = false } = {}) {
+  if (deps.isDisposed() || !allowSensitiveLocalData()) return Promise.resolve(false);
+  // 远程中继页面 /devices/... 背后是远端机器，不当作本机文件来源
+  if (typeof location !== 'undefined' && /^\/devices\/[^/?#]+/.test(location.pathname || '')) {
+    return Promise.resolve(false);
+  }
+  const now = Date.now();
+  const minInterval = lastServerSyncOk ? SERVER_SOURCE_SYNC_INTERVAL_MS : SERVER_SOURCE_RETRY_INTERVAL_MS;
+  if (!force && lastServerSyncAt && now - lastServerSyncAt < minInterval) {
+    return serverSyncPromise || Promise.resolve(lastServerSyncOk);
+  }
+  if (serverSyncPromise) return serverSyncPromise;
+
+  serverSyncPromise = (async () => {
+    lastServerSyncAt = Date.now();
+    try {
+      const token = readLocalServerToken();
+      const headers = token ? { Authorization: `Bearer ${token}`, Accept: 'application/json' } : { Accept: 'application/json' };
+      const origin = location.origin;
+      const response = await fetch(`${origin}/api/v1/meta`, {
+        headers,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(SERVER_META_PROBE_TIMEOUT_MS)
+      });
+      if (!response.ok) {
+        lastServerSyncOk = false;
+        return false;
+      }
+      // 本地服务与数据目录校验由后台 createServerSessionsHandle 统一完成；
+      // kimi web（CLI）的 meta 不返回 home_dir，这里不能强求该字段。
+      await response.json().catch(() => ({}));
+      const result = await sendRuntimeMessageWithTimeout(
+        { type: 'cli.usage.server.source', payload: { origin, token } },
+        10_000
+      );
+      lastServerSyncOk = result?.ok === true && result?.ignored !== true;
+      return lastServerSyncOk;
+    } catch {
+      lastServerSyncOk = false;
+      return false;
+    }
+  })().finally(() => { serverSyncPromise = null; });
+  return serverSyncPromise;
+}
+
+function ensureAutoPoll() {
+  if (cliAutoPollTimer) return;
+  cliAutoPollTimer = setInterval(() => {
+    if (deps.isDisposed() || (typeof document !== 'undefined' && document.hidden)) return;
+    loadUsageDaily({ refreshIfStale: true }).catch(() => {});
+  }, CLI_AUTO_POLL_INTERVAL_MS);
+  cliAutoPollTimer?.unref?.();
+}
+
 export function initUsageDaily(nextDeps) {
   deps = { ...deps, ...nextDeps };
+  ensureAutoPoll();
 }
 
 export async function loadUsageDaily({ refreshIfStale = false } = {}) {
@@ -31,8 +123,10 @@ export async function loadUsageDaily({ refreshIfStale = false } = {}) {
     panel.usageHourlyCache = {};
     return;
   }
+  ensureAutoPoll();
   try {
-    const status = await chrome.runtime.sendMessage({ type: 'cli.usage.status' });
+    await syncLocalServerSource();
+    const status = await sendCliStatusWithTimeout();
     panel.cliUsageConnected = status?.ok === true && status.connected === true;
     const stored = await chrome.storage.local.get([
       KimiCliUsage.DAILY_STORAGE_KEY,
@@ -77,7 +171,7 @@ export function scheduleCliUsageRefresh() {
   cliRefreshTimer = setTimeout(() => {
     cliRefreshTimer = null;
     if (deps.isDisposed()) return;
-    chrome.runtime.sendMessage({ type: 'cli.usage.status' })
+    sendCliStatusWithTimeout()
       .then((status) => {
         if (!status?.canRefresh || deps.isDisposed()) return null;
         return chrome.runtime.sendMessage({ type: 'cli.usage.refresh' });
@@ -103,4 +197,6 @@ export async function fetchExternalProviders() {
 export function disposeUsageDaily() {
   if (cliRefreshTimer) clearTimeout(cliRefreshTimer);
   cliRefreshTimer = null;
+  if (cliAutoPollTimer) clearInterval(cliAutoPollTimer);
+  cliAutoPollTimer = null;
 }

@@ -33,9 +33,9 @@ export async function buildComponents({
   tag,
   releasesDir,
   updateChecksums = true,
+  componentOnly = false,
 } = {}) {
   const absoluteRoot = path.resolve(root);
-  const manifest = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'manifest.json'), 'utf8'));
   const targetReleases = path.resolve(releasesDir || path.join(absoluteRoot, 'releases'));
   fs.mkdirSync(targetReleases, { recursive: true });
 
@@ -48,11 +48,11 @@ export async function buildComponents({
   const previewArtifact = await ensurePreviewBuilt({ root: absoluteRoot });
   const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-components-'));
   try {
-    const skill = await packSkill({ root: absoluteRoot, releasesDir: targetReleases });
+    const skill = await packSkill({ root: absoluteRoot, releasesDir: targetReleases, componentOnly });
 
     const panelStage = path.join(stageRoot, 'panel');
     await stagePanel({ root: absoluteRoot, destination: panelStage });
-    const panelZip = zipDirectory(panelStage, path.join(targetReleases, 'panel', `kcm-panel-v${manifest.version}.zip`));
+    const panelZip = zipDirectory(panelStage, path.join(targetReleases, 'panel', `kcm-panel-v${panelManifest.version}.zip`));
 
     const petStage = path.join(stageRoot, 'pet');
     await stagePet({ root: absoluteRoot, destination: petStage });
@@ -68,7 +68,7 @@ export async function buildComponents({
 
     const entries = {
       skill: { version: skillManifest.version, zip: skill.componentZip, manifest: skillManifest },
-      panel: { version: manifest.version, zip: panelZip, manifest: panelManifest },
+      panel: { version: panelManifest.version, zip: panelZip, manifest: panelManifest },
       pet: { version: petManifest.version, zip: petZip, manifest: petManifest },
       preview: { version: previewManifest.version, zip: previewZip, manifest: previewManifest },
       search: { version: searchManifest.version, zip: searchZip, manifest: searchManifest },

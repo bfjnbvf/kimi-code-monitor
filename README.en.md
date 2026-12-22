@@ -31,10 +31,10 @@ The project ships three independently installable builds, published as separate 
 
 | Build | Form | Install | Release asset |
 |---|---|---|---|
-| **Web extension** | Chrome / Edge sidebar panel | Load the zip at `chrome://extensions` | `kimi-code-monitor-web-v*.zip` |
-| **Desktop client** | Kimi Code desktop patch (sidebar panel + cache reminder) | Unzip and run `install.sh` / `install.cmd` | `kimi-code-monitor-desktop-v4.0.0.zip` |
-| **Terminal CLI HUD** (experimental) | Native `kimi` status line | Unzip, then `node scripts/install-cli-hud.mjs` | `kimi-code-monitor-cli-v*.zip` |
-| Ops skill (optional) | Skill package for Kimi | Unzip into `~/.kimi-code/skills/` | `kimi-code-monitor-skill-v4.0.0.zip` |
+| **Web extension** | Chrome / Edge sidebar panel | Load the zip at `chrome://extensions` | [`kimi-code-monitor-web-v4.0.1.zip`](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/web/kimi-code-monitor-web-v4.0.1.zip) |
+| **Desktop client** | Kimi Code desktop patch (sidebar panel + cache reminder) | Unzip and run `install.sh` / `install.cmd` | `kimi-code-monitor-desktop-v4.0.1.zip` |
+| **Terminal CLI HUD** (experimental) | Native `kimi` status line | Unzip, then `node scripts/install-cli-hud.mjs` | [`kimi-code-monitor-cli-v4.0.1.zip`](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kimi-code-monitor-cli-v4.0.1.zip) |
+| Ops skill (optional) | Skill package for Kimi | Unzip into `~/.kimi-code/skills/` | `kimi-code-monitor-skill-v4.0.1.zip` |
 
 > The CLI HUD is a separate implementation: it does not modify Kimi itself and does not depend on the Web/desktop code. The author has only verified it on Windows with Kimi 2.2/2.3; macOS/Linux and real subscription quota are still untested.
 
@@ -136,7 +136,7 @@ Paste the prompt below into Kimi inside the desktop client; it will install the 
 
 **Option 2: manual install**
 
-1. Download `kimi-code-monitor-desktop-v4.0.0.zip` from [Releases](https://github.com/bfjnbvf/kimi-code-monitor/releases) and extract it
+1. Download [`kimi-code-monitor-desktop-v4.0.1.zip`](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/desktop/kimi-code-monitor-desktop-v4.0.1.zip) from the repository `releases/desktop/` directory and extract it
 2. On macOS run `bash install.sh` in a terminal; on Windows just double-click `install.cmd` (or run it in cmd). If the client is not in its default location, append `--app "<client directory>"`
 3. Reload the client (macOS `Cmd+R`, Windows `Ctrl+R`) — the panel appears at the bottom of the session sidebar
 
@@ -153,9 +153,9 @@ Requires Chrome 120 or newer.
 
 **Option 1 (recommended): download the prebuilt zip**
 
-Grab the latest `kimi-code-monitor-web-v*.zip` from [Releases](https://github.com/bfjnbvf/kimi-code-monitor/releases), unzip, enable Developer Mode at `chrome://extensions`, and load the unzipped folder.
+Download the repository release [`kimi-code-monitor-web-v4.0.1.zip`](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/web/kimi-code-monitor-web-v4.0.1.zip), unzip, enable Developer Mode at `chrome://extensions`, and load the unzipped folder.
 
-> Note: GitHub's "Code → Download ZIP" gives you the **source package** (`kimi-code-monitor-main`) without the `dist/` build output — loading it directly fails with "Could not load JavaScript 'dist/content.js'". Use the Releases zip unless you want to build it yourself.
+> Note: GitHub's "Code → Download ZIP" gives you the **source package** (`kimi-code-monitor-main`) without the `dist/` build output — loading it directly fails with "Could not load JavaScript 'dist/content.js'". Use the release zip unless you want to build it yourself.
 
 **Option 2: build from source**
 
@@ -179,7 +179,7 @@ The extension uses its own OAuth token and never reads or writes Kimi Code CLI c
 
 A CLI HUD for Kimi Code CLI 2.2.0+, independent of the Web/desktop builds. It does not modify Kimi itself.
 
-**Install**: download `kimi-code-monitor-cli-v*.zip` from Releases, unzip, then:
+**Install**: download [`kimi-code-monitor-cli-v4.0.1.zip`](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kimi-code-monitor-cli-v4.0.1.zip) from Releases, unzip, then:
 
 ```bash
 node scripts/install-cli-hud.mjs --width 120
