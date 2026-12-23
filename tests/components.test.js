@@ -181,6 +181,7 @@ function makeSkillBundle(root, { skillVersion = LOCAL_SKILL_VERSION, adaptersSou
   fs.copyFileSync(KCMCTL, path.join(bundle, 'scripts', 'kcmctl.mjs'));
   fs.copyFileSync(path.join(ROOT, 'src/component-registry.mjs'), path.join(sharedSrc, 'component-registry.mjs'));
   fs.copyFileSync(path.join(ROOT, 'src/client-app.mjs'), path.join(sharedSrc, 'client-app.mjs'));
+  fs.copyFileSync(path.join(ROOT, 'src/selfheal.mjs'), path.join(sharedSrc, 'selfheal.mjs'));
   fs.copyFileSync(path.join(ROOT, 'src/pet/install.js'), path.join(sharedSrc, 'pet/install.js'));
   const maintenance = fs.readFileSync(path.join(ROOT, 'skill/MAINTENANCE.md'), 'utf8')
     .replace(/^skill-version:\s*.+$/m, `skill-version: ${skillVersion}`);

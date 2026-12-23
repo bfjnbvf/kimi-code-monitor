@@ -20,6 +20,20 @@ import {
   writeInstalled,
 } from '../../src/component-registry.mjs';
 import { findClientApp, distDirOf, readPanelVersion } from '../../src/client-app.mjs';
+import {
+  assertReloadMode,
+  collectWipedComponentIds,
+  disableSelfhealAgent,
+  enableSelfhealAgent,
+  executeSelfhealReload,
+  getFrontmostApp,
+  getSelfhealStatus,
+  acquireTickLock,
+  releaseTickLock,
+  planSelfhealReload,
+  selfhealPaths,
+  writeLastTick,
+} from '../../src/selfheal.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(SCRIPT_DIR, '..');
@@ -45,13 +59,17 @@ function isInsideDirectory(base, target) {
 }
 
 function parseArgs(argv) {
-  const result = { action: argv[0] || 'status', id: '', app: '', json: false, all: false, offline: false };
+  const result = { action: argv[0] || 'status', id: '', app: '', json: false, all: false, offline: false, reload: '' };
   const positional = argv.slice(1);
   for (let i = 0; i < positional.length; i += 1) {
     const arg = positional[i];
     if (arg === '--json') result.json = true;
     else if (arg === '--all') result.all = true;
     else if (arg === '--offline') result.offline = true;
+    else if (arg === '--reload') {
+      if (i + 1 >= positional.length || positional[i + 1].startsWith('--')) throw new Error('--reload 缺少模式');
+      result.reload = positional[++i];
+    } else if (arg.startsWith('--reload=')) result.reload = arg.slice(9);
     else if (arg === '--app') {
       if (i + 1 >= positional.length || positional[i + 1].startsWith('--')) throw new Error('--app 缺少客户端目录');
       result.app = positional[++i];
@@ -577,7 +595,7 @@ async function acquireAdapterDir(id, app, version) {
   return { dir: temporary.dir, cleanup: temporary.cleanup };
 }
 
-async function lifecycle(action, id, app) {
+async function lifecycle(action, id, app, { localOnly = false } = {}) {
   assertValidComponentId(id);
   const installed = migrateInstalled('', app);
   if (id === 'skill') return skillLifecycle(action, installed);
@@ -603,6 +621,7 @@ async function lifecycle(action, id, app) {
   // 一次性兼容代码：旧版迁移组件缺少缓存适配器时，repair 通过下载最新组件包完成修复。
   // 后续版本删除旧版迁移逻辑时恢复为要求本地适配器缓存。
   if (action === 'repair' && !resolveAdapterDir(id, version)) {
+    if (localOnly) throw new Error(`组件 ${id} 的适配器不在本地缓存中，后台自动补回跳过（请手动运行 kcmctl.mjs repair ${id}）`);
     const result = await updateComponent(id, app);
     return { id, enabled: result.enabled, uninstalled: false };
   }
@@ -735,14 +754,30 @@ async function main() {
     console.log(JSON.stringify({ ok: true, ...result }, null, 2));
     return;
   }
+  if (args.action === 'selfheal') {
+    const report = await runSelfhealAction(args);
+    if (args.json || ['enable', 'disable', 'tick'].includes(args.id)) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(`自动补回守护：${report.enabled ? '已开启' : '未开启'}（后台任务${report.loaded ? '运行中' : '未加载'}）· 重载策略 ${report.reload} · 平台支持 ${report.supported ? '是' : '否'}`);
+      if (report.lastTick) console.log(`最近一次巡检：${report.lastTick.at}，补回组件 ${(report.lastTick.repaired || []).join('、') || '无'}，重载 ${report.lastTick.reload || '无'}`);
+    }
+    return;
+  }
   if (!['status', 'list'].includes(args.action)) throw new Error(`未知动作：${args.action}`);
-  const installed = migrateInstalled('', args.app);
+  const result = await buildStatusResult({ app: args.app, offline: args.offline });
+  if (args.json) console.log(JSON.stringify(result, null, 2));
+  else printStatus(result);
+}
+
+async function buildStatusResult({ app = '', offline = false } = {}) {
+  const installed = migrateInstalled('', app);
   let registry;
   try {
-    if (args.offline) throw new Error('offline');
+    if (offline) throw new Error('offline');
     registry = await loadRegistry();
   } catch (error) {
-    if (process.env.KCM_REGISTRY_FILE && !args.offline) throw error;
+    if (process.env.KCM_REGISTRY_FILE && !offline) throw error;
     registry = {
       schemaVersion: 2,
       repo: 'https://github.com/bfjnbvf/kimi-code-monitor',
@@ -758,7 +793,7 @@ async function main() {
   for (const id of Object.keys(components)) {
     const record = installedRecord(installed, id);
     if (record) {
-      components[id] = { ...components[id], ...inspect(id, args.app, '', components[id].local), registered: true };
+      components[id] = { ...components[id], ...inspect(id, app, '', components[id].local), registered: true };
       const actual = components[id].actual;
       // 登记与实际不一致 = 需要修复：程序文件缺失（客户端更新清除）或登记开启但实际关闭（注入缺失/异常关闭）。
       // 正常的关闭动作会同步登记记录，因此这两种不一致都不可能是用户的合法 steady state。
@@ -783,9 +818,61 @@ async function main() {
       components[id].registered = false;
     }
   }
-  const result = { ok: true, file: installedPath(), components };
-  if (args.json) console.log(JSON.stringify(result, null, 2));
-  else printStatus(result);
+  return { ok: true, file: installedPath(), components };
+}
+
+async function runSelfhealTick({ app = '', reload = '', platform = process.platform } = {}) {
+  if (platform !== 'darwin') throw new Error('客户端更新后自动补回守护当前仅支持 macOS（launchd）');
+  const mode = assertReloadMode(reload || process.env.KCM_SELFHEAL_RELOAD || 'auto');
+  const paths = selfhealPaths({});
+  fs.mkdirSync(paths.dir, { recursive: true });
+  if (!acquireTickLock(fs, paths.lock)) return { ok: true, skipped: 'locked' };
+  try {
+    const ids = collectWipedComponentIds(await buildStatusResult({ app, offline: true }));
+    const repaired = [];
+    const errors = [];
+    for (const id of ids) {
+      try {
+        await lifecycle('repair', id, app, { localOnly: true });
+        repaired.push(id);
+      } catch (error) {
+        errors.push({ id, error: error?.message || String(error) });
+      }
+    }
+    const frontmost = repaired.length ? getFrontmostApp() : '';
+    const plan = planSelfhealReload({ reload: mode, repairedCount: repaired.length, platform, frontmost });
+    const record = {
+      at: new Date().toISOString(),
+      ok: errors.length === 0,
+      repaired,
+      errors,
+      reload: executeSelfhealReload(plan),
+    };
+    writeLastTick(fs, paths.state, record);
+    return record;
+  } finally {
+    releaseTickLock(fs, paths.lock);
+  }
+}
+
+async function runSelfhealAction(args) {
+  const sub = args.id || 'status';
+  if (sub === 'status') return { ok: true, ...getSelfhealStatus({}) };
+  if (sub === 'disable') return { ok: true, ...disableSelfhealAgent({}) };
+  if (sub === 'enable') {
+    const mode = assertReloadMode(args.reload || 'auto');
+    const enabled = enableSelfhealAgent({
+      runShPath: path.join(SCRIPT_DIR, 'run.sh'),
+      kcmctlPath: path.join(SCRIPT_DIR, 'kcmctl.mjs'),
+      reload: mode,
+    });
+    return { ok: true, ...enabled };
+  }
+  if (sub === 'tick') {
+    const tick = await runSelfhealTick({ app: args.app, reload: args.reload });
+    return { ok: tick.ok, ...tick };
+  }
+  throw new Error(`未知 selfheal 子动作：${sub}（支持 enable / disable / status / tick）`);
 }
 
 // 除 URL 匹配外同时核对入口文件名：skill 打包会把 kcmctl.mjs 作为库内联进 check-update.mjs，
