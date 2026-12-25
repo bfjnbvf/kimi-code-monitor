@@ -14,7 +14,7 @@
 ## 下载与校验
 
 - 安装与更新先核对注册表、下载 ZIP 的 SHA-256 与包内 `component.json` 的 ID/版本，再执行适配器。
-- Release 附带一份完整的 `SHA256SUMS`，覆盖全部 9 个 ZIP：4 个主资产（`kimi-code-monitor-web-vX.Y.Z.zip`、`kimi-code-monitor-desktop-vX.Y.Z.zip`、`kimi-code-monitor-cli-vX.Y.Z.zip`、`kimi-code-monitor-skill-vX.Y.Z.zip`）与 5 个组件包（`releases/skill/kcm-skill-vX.Y.Z.zip`、`releases/panel/kcm-panel-vX.Y.Z.zip`、`releases/pet/kcm-pet-vX.Y.Z.zip`、`releases/preview/kcm-preview-vX.Y.Z.zip`、`releases/search/kcm-search-vX.Y.Z.zip`）。每行为 `<64 位小写 SHA-256><两个空格><仓库相对 POSIX 路径>` 并按路径排序；单项重打只原地更新对应行，不覆盖其他条目；注册表中的 `sha256` 必须与对应行一致。
+- 全量打包附带一份完整的 `SHA256SUMS`，覆盖统一命名的 4 个根资产（`kcm-web-v...zip`、`kcm-panel-v...zip`、`kcm-cli-v...zip`、`kimi-code-monitor-skill-v...zip` 桥接兼容包）与 5 个注册表组件包（`releases/<id>/kcm-<id>-v...zip`）。仓库入库清单 `releases/SHA256SUMS` 记录 `releases/` 下当前各目标 zip（含手动下载的 `releases/web/kcm-web-v...zip`、`releases/cli/kcm-cli-v...zip` 与两用的 `releases/panel/kcm-panel-v...zip`）。每行为 `<64 位小写 SHA-256><两个空格><仓库相对 POSIX 路径>` 并按路径排序；单项重打只原地更新对应行，不覆盖其他条目；注册表中的 `sha256` 必须与对应行一致。公告型 GitHub Release 由 `npm run announce` 发布，正文优先推荐用 Skill 更新并附提示词，附件只含技能、面板、Web、CLI 四个最新包（不含本表插件包）。
 
 ## 插件清单
 

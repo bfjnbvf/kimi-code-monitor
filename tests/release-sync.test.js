@@ -1,6 +1,6 @@
-// 版本真源守卫（解耦后）：
-// - Web 扩展：manifest.json 与 package.json / package-lock 两处一致，根 CHANGELOG 顶部条目对应它（Web 更新日志）。
-// - 组件：5 个组件与 CLI HUD 各自读自己的 component.json / version.json，CHANGELOG 有对应版本条目，不与根版本互绑。
+// 版本真源守卫（统一 components/<id>/component.json 版本源）：
+// - Web 扩展：components/web/component.json 与 manifest.json / package.json / package-lock 一致，根 CHANGELOG 顶部对应它。
+// - 组件与 CLI：各自读自己的 components/<id>/component.json，对应 CHANGELOG 有该版本条目，不要求彼此版本相等。
 // - 桥接过渡兼容层（临时，见 docs/RELEASE.md 清理清单）：MAINTENANCE.md 顶部 4 个桥接字段与 release/bridge.json 一致。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -66,20 +66,22 @@ test('Web 版本守卫：manifest 与 package.json / package-lock 两处一致',
   assert.equal(lock.packages[''].version, manifest.version);
 });
 
-test('Web 版本守卫：根 CHANGELOG 顶部条目对应 manifest.version，且 npm release 脚本存在', () => {
+test('Web 版本守卫：版本源在 components/web，同步 manifest 与根 CHANGELOG 顶部，且 npm release 脚本存在', () => {
+  const webComponent = readJson('components', 'web', 'component.json');
+  assert.equal(manifest.version, webComponent.version, 'manifest.version 与 components/web/component.json 版本一致');
   assert.equal(topChangelogVersion(), `v${manifest.version}`);
+  const webChangelog = fs.readFileSync(path.join(ROOT, 'components', 'web', 'CHANGELOG.md'), 'utf8');
+  assertChangelogHasVersion(webChangelog, webComponent.version, 'components/web/CHANGELOG.md');
   assert.equal(pkg.scripts.release, 'node scripts/release.mjs');
+  assert.equal(pkg.scripts.announce, 'node scripts/announce-release.mjs');
 });
 
-test('组件与 CLI 版本守卫：各自 CHANGELOG 覆盖自己的版本真源，不要求彼此或根版本相等', () => {
-  for (const id of ['skill', 'panel', 'pet', 'preview', 'search']) {
+test('组件与 CLI 版本守卫：各自 CHANGELOG 覆盖自己的 component.json 版本源，不要求彼此相等', () => {
+  for (const id of ['skill', 'panel', 'pet', 'preview', 'search', 'cli']) {
     const component = readJson('components', id, 'component.json');
     const componentChangelog = fs.readFileSync(path.join(ROOT, 'components', id, 'CHANGELOG.md'), 'utf8');
     assertChangelogHasVersion(componentChangelog, component.version, `components/${id}/CHANGELOG.md`);
   }
-  const cliVersion = readJson('src', 'cli-hud', 'version.json').version;
-  const cliChangelog = fs.readFileSync(path.join(ROOT, 'src', 'cli-hud', 'CHANGELOG.md'), 'utf8');
-  assertChangelogHasVersion(cliChangelog, cliVersion, 'src/cli-hud/CHANGELOG.md');
 });
 
 test('桥接过渡守卫：MAINTENANCE.md 4 个桥接字段与 release/bridge.json 严格一致（临时）', () => {

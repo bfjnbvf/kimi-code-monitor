@@ -45,6 +45,7 @@ import {
   panel,
   noteAgentUsage,
   pushStepSample,
+  pushReplayedTurnDuration,
   recordTurnDuration,
   registerSessionAgent,
   resetMetrics,
@@ -87,8 +88,11 @@ const STATUS_MAP = {
 let currentSessionId = DEFAULT_SESSION_ID;
 // 已消费到的事件序号（断线补发/重放去重用，切会话归零）
 let lastUsageSeq = 0;
+let lastTurnSeq = -1;
 const completedStepIds = new Set();
 const COMPLETED_STEP_ID_LIMIT = 500;
+const completedTurnIds = new Set();
+const COMPLETED_TURN_ID_LIMIT = 200;
 
 // 面板状态的常用引用（身份在页面生命周期内稳定，见 panel-state.js）
 const { metrics, sessionSamples, turnDurations, agentTotals, sessionAgentOrder } = panel;
@@ -176,6 +180,26 @@ function rememberStep(key) {
   }
 }
 
+function rememberTurn(key) {
+  if (!key) return;
+  completedTurnIds.delete(key);
+  completedTurnIds.add(key);
+  if (completedTurnIds.size > COMPLETED_TURN_ID_LIMIT) {
+    completedTurnIds.delete(completedTurnIds.values().next().value);
+  }
+}
+
+// turn.ended 去重（对齐 websocket-session.js）：防止重放/重连快照或重复 turn.ended 往 turnDurations 重复追加
+function turnDedupInfo(message, payload, agentId) {
+  const seq = Number(message.seq);
+  const hasSeq = Number.isFinite(seq);
+  const turnKey = payload.turnId ? `${agentId}:${payload.turnId}` : '';
+  const alreadyRecorded = turnKey
+    ? completedTurnIds.has(turnKey)
+    : (hasSeq && seq <= lastTurnSeq);
+  return { alreadyRecorded, turnKey, hasSeq, seq };
+}
+
 function handleStepCompleted(payload, agentId) {
   const key = stepEventKey(payload, agentId);
   if (key && completedStepIds.has(key)) return;
@@ -251,10 +275,13 @@ function handleEvent(message) {
       }
       if (hasSeq) lastUsageSeq = Math.max(lastUsageSeq, seq);
     } else if (message.type === 'turn.ended' || message.type === 'turn.completed') {
-      const replayDuration = Number(payload.durationMs ?? payload.duration_ms ?? payload.duration);
-      if (Number.isFinite(replayDuration) && replayDuration > 0 && !isSubagentEvent(message, payload)) {
-        recordTurnDuration(replayDuration);
+      const replayAgent = eventAgentId(message, payload);
+      const info = turnDedupInfo(message, payload, replayAgent);
+      if (!info.alreadyRecorded) {
+        if (replayAgent === 'main') pushReplayedTurnDuration(payload);
+        rememberTurn(info.turnKey);
       }
+      if (info.hasSeq) lastTurnSeq = Math.max(lastTurnSeq, info.seq);
     }
     renderAll();
     return;
@@ -317,13 +344,19 @@ function handleEvent(message) {
       break;
     case 'turn.ended':
     case 'turn.completed': {
+      const turnAgent = eventAgentId(message, payload);
+      const info = turnDedupInfo(message, payload, turnAgent);
       const duration = Number(payload.durationMs ?? payload.duration_ms ?? payload.duration);
-      if (Number.isFinite(duration) && duration > 0 && !isSubagentEvent(message, payload)) recordTurnDuration(duration);
-      clearToolStatus();
-      setAgentStatus('idle');
-      // 折线图：本轮最后一个 step 样本加常驻大节点，区分轮内调用与整轮结束
-      markLastSampleTurnEnd();
-      petCompleteTurn();
+      if (!info.alreadyRecorded) {
+        if (turnAgent === 'main' && Number.isFinite(duration) && duration > 0) recordTurnDuration(duration);
+        rememberTurn(info.turnKey);
+        clearToolStatus();
+        setAgentStatus('idle');
+        // 折线图：本轮最后一个 step 样本加常驻大节点，区分轮内调用与整轮结束
+        markLastSampleTurnEnd();
+        petCompleteTurn();
+      }
+      if (info.hasSeq) lastTurnSeq = Math.max(lastTurnSeq, info.seq);
       renderAll();
       break;
     }
@@ -607,7 +640,9 @@ function handleSessionSwitch(msg) {
   cachePanelState(currentSessionId);
   currentSessionId = sid;
   lastUsageSeq = 0;
+  lastTurnSeq = -1;
   completedStepIds.clear();
+  completedTurnIds.clear();
   // 缓存计时跟着会话走：快照的 updated_at 是切进来时唯一可用的历史时间
   cacheHintSeed(Date.parse(msg.snapshot?.updatedAt || '') || 0);
   clearToolStatus();

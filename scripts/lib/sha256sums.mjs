@@ -8,6 +8,7 @@ import { componentPayloadPath } from '../../src/component-registry.mjs';
 
 const RELEASE_ASSET_PATTERNS = [
   /^kimi-code-monitor-(?:web|desktop|cli|skill)-v[^/]+\.zip$/,
+  /^kcm-[a-z][a-z0-9-]*-v[^/]+\.zip$/,
   /^releases\/[a-z][a-z0-9-]*\/(?:kcm-[a-z][a-z0-9-]*|kimi-code-monitor-[a-z]+)-v[^/]+\.zip$/,
 ];
 
@@ -24,8 +25,12 @@ export function readBridgeConfig(root) {
   return JSON.parse(fs.readFileSync(path.join(root, 'release', 'bridge.json'), 'utf8'));
 }
 
+function readWebVersion(root) {
+  return readComponentVersion(root, 'web');
+}
+
 function readCliVersion(root) {
-  return JSON.parse(fs.readFileSync(path.join(root, 'src', 'cli-hud', 'version.json'), 'utf8')).version;
+  return readComponentVersion(root, 'cli');
 }
 
 function normalizeScopes(scope) {
@@ -35,12 +40,11 @@ function normalizeScopes(scope) {
 }
 
 export function mainReleaseAssets(root) {
-  const { version } = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
   const bridge = readBridgeConfig(root);
   return [
-    `kimi-code-monitor-web-v${version}.zip`,
-    `kimi-code-monitor-desktop-v${readComponentVersion(root, 'panel')}.zip`,
-    `kimi-code-monitor-cli-v${readCliVersion(root)}.zip`,
+    `kcm-web-v${readWebVersion(root)}.zip`,
+    `kcm-panel-v${readComponentVersion(root, 'panel')}.zip`,
+    `kcm-cli-v${readCliVersion(root)}.zip`,
     bridge.skillAsset,
   ];
 }
@@ -196,13 +200,11 @@ export function currentRepoReleaseAssets(root) {
       if (entry?.url) assets.add(componentPayloadPath(entry.url));
     }
   }
-  const webVersion = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'manifest.json'), 'utf8')).version;
-  const panelVersion = readComponentVersion(absoluteRoot, 'panel');
+  const webVersion = readWebVersion(absoluteRoot);
   const cliVersion = readCliVersion(absoluteRoot);
   for (const relative of [
-    `releases/web/kimi-code-monitor-web-v${webVersion}.zip`,
-    `releases/cli/kimi-code-monitor-cli-v${cliVersion}.zip`,
-    `releases/desktop/kimi-code-monitor-desktop-v${panelVersion}.zip`,
+    `releases/web/kcm-web-v${webVersion}.zip`,
+    `releases/cli/kcm-cli-v${cliVersion}.zip`,
   ]) {
     if (fs.existsSync(path.join(absoluteRoot, relative))) assets.add(relative);
   }

@@ -20,7 +20,7 @@ For manual installation and uninstallation, see the [desktop client guide](docs/
 
 ### Chrome / Edge Extension
 
-1. Download and extract [kimi-code-monitor-web-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/web/kimi-code-monitor-web-v4.0.1.zip) from the repository's release directory (no need to wait for a GitHub Release; you can verify the hash against the matching line in [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)).
+1. Download and extract [kcm-web-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/web/kcm-web-v4.0.1.zip) from the repository's release directory (no need to wait for a GitHub Release; you can verify the hash against the matching line in [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)).
 2. Enable Developer mode at `chrome://extensions` and load the extracted folder.
 3. Open a `kimi web` page. The default port `58627` works out of the box; for other ports, click "Enable on this site" in the extension popup.
 
@@ -30,7 +30,7 @@ To build from source, run `npm install && npm run build` first, then load the pr
 
 Adds a status bar to the bottom of the Kimi Code terminal interface (TUI) showing quota and token consumption in real time — essentially a mini version of the desktop panel in your terminal. Requires Node.js 20+:
 
-1. Download and extract [kimi-code-monitor-cli-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kimi-code-monitor-cli-v4.0.1.zip) from the repository's release directory (hashes in [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)).
+1. Download and extract [kcm-cli-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kcm-cli-v4.0.1.zip) from the repository's release directory (hashes in [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)).
 2. Run `node scripts/install-cli-hud.mjs --width 120` (`--width` sets the status bar width; adjust it to your terminal).
 3. Run `/reload-tui` in Kimi or restart the window, and the status bar will appear.
 

@@ -17,6 +17,7 @@
     "pack:skill": "node scripts/lib/skill-package.mjs",
     "pack:components": "node scripts/build-components.mjs",
     "release": "node scripts/release.mjs",
+    "announce": "node scripts/announce-release.mjs",
     "release:checksums": "node scripts/update-sha256sums.mjs --all",
     "release:verify": "node scripts/update-sha256sums.mjs --check",
     "lint": "eslint src/",

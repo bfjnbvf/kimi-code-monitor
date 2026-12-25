@@ -81,7 +81,7 @@ async function makeFixture(t, { installPreviewDeps = true } = {}) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(ROOT, relative), target);
   }
-  for (const id of COMPONENT_IDS) {
+  for (const id of [...COMPONENT_IDS, 'web', 'cli']) {
     fs.cpSync(path.join(ROOT, 'components', id), path.join(dir, 'components', id), {
       recursive: true,
       filter: (source) => !['node_modules', 'dist'].includes(path.basename(source)),
@@ -290,20 +290,22 @@ test('CLI HUD ZIP：只包含 CLI 运行时、安装器与文档', async (t) => 
   assert.equal(entries.has('dist/content.js'), false);
 });
 
-test('pack:desktop：不调用系统 zip，桌面补丁包内容完整、install.sh 保留 0755 且 install.cmd 为 CRLF', async (t) => {
+test('panel 两用包：不调用系统 zip，install.sh 与 component.json/adapter.mjs 共存且与注册表包同字节', async (t) => {
   const dir = await makeFixture(t);
   const panelVersion = JSON.parse(fs.readFileSync(path.join(dir, 'components', 'panel', 'component.json'), 'utf8')).version;
   const { env, marker } = sabotageSystemZip(dir);
 
   const { stdout } = await execFileAsync('npm', ['run', 'pack:desktop'], { cwd: dir, env });
-  assert.match(stdout, /已生成 kimi-code-monitor-desktop-/);
-  assert.equal(fs.existsSync(marker), false, 'pack:desktop 不应调用系统 zip');
+  assert.match(stdout, /已生成 kcm-panel-/);
+  assert.equal(fs.existsSync(marker), false, 'panel 两用包不应调用系统 zip');
 
-  const desktopZip = path.join(dir, `kimi-code-monitor-desktop-v${panelVersion}.zip`);
-  const entries = readZip(fs.readFileSync(desktopZip));
+  const panelZip = path.join(dir, `kcm-panel-v${panelVersion}.zip`);
+  const entries = readZip(fs.readFileSync(panelZip));
   const files = [...entries.values()].filter((entry) => !entry.isDirectory).map((entry) => entry.name).sort();
   assert.deepEqual(files, [
+    'adapter.mjs',
     'client-app.mjs',
+    'component.json',
     'fetch-wallet.mjs',
     'html.js',
     'install.cmd',
@@ -327,24 +329,22 @@ test('pack:desktop：不调用系统 zip，桌面补丁包内容完整、install
   const cmdText = entries.get('install.cmd').data.toString('utf8');
   assert.ok(cmdText.includes('\r\n') && !/(?<!\r)\n/.test(cmdText), 'install.cmd 必须全为 CRLF');
   assert.equal(entries.get('kcm/VERSION').data.toString('utf8'), `${panelVersion}\n`);
+  assert.equal(JSON.parse(entries.get('component.json').data.toString('utf8')).version, panelVersion);
   assert.ok(entries.get('scan.mjs').data.length > 0 && entries.get('kcm/panel-app.js').data.length > 0);
 
   const sums = parseSha256Sums(fs.readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8'));
-  const relativeDesktop = `kimi-code-monitor-desktop-v${panelVersion}.zip`;
-  assert.equal(sums.get(relativeDesktop), sha256File(desktopZip));
+  const relativePanel = `kcm-panel-v${panelVersion}.zip`;
+  assert.equal(sums.get(relativePanel), sha256File(panelZip));
 
-  // 与 panel 组件包共享同一套面板载荷字节
+  // 根两用包与 releases/panel 组件包字节完全一致
   await buildComponents({ root: dir });
-  const panelEntries = readZip(fs.readFileSync(path.join(dir, 'releases', 'panel', `kcm-panel-v${panelVersion}.zip`)));
-  for (const shared of ['install.mjs', 'install.sh', 'install.cmd', 'scan.mjs', 'fetch-wallet.mjs', 'html.js', 'payload.js', 'client-app.mjs', 'kcm/loader.js', 'kcm/panel-app.js', 'kcm/VERSION']) {
-    assert.ok(entries.get(shared).data.equals(panelEntries.get(shared).data), `桌面补丁与面板组件的 ${shared} 应一致`);
-  }
-  assert.equal(panelEntries.get('install.sh').mode & 0o777, 0o755);
+  const registryPanelZip = path.join(dir, 'releases', 'panel', `kcm-panel-v${panelVersion}.zip`);
+  assert.equal(sha256File(panelZip), sha256File(registryPanelZip), '两用根包与注册表包应为同一字节');
 
   // 重复构建确定性一致
-  const firstHash = sha256File(desktopZip);
+  const firstHash = sha256File(panelZip);
   await execFileAsync(process.execPath, [path.join(dir, 'scripts', 'build-patch.mjs')], { cwd: dir, env });
-  assert.equal(sha256File(desktopZip), firstHash);
+  assert.equal(sha256File(panelZip), firstHash);
   assert.equal(fs.existsSync(marker), false);
 });
 
@@ -425,7 +425,7 @@ test('SHA256SUMS：完整打包生成 9 项清单，后续单项重打不覆盖�
   await packWeb({ root: dir });
   await packCliHud({ root: dir });
   const panelVersion = JSON.parse(fs.readFileSync(path.join(dir, 'components', 'panel', 'component.json'), 'utf8')).version;
-  const desktopZip = path.join(dir, `kimi-code-monitor-desktop-v${panelVersion}.zip`);
+  const panelZip = path.join(dir, `kcm-panel-v${panelVersion}.zip`);
   await execFileAsync(process.execPath, [path.join(dir, 'scripts', 'build-patch.mjs')], { cwd: dir });
   await buildComponents({ root: dir });
   updateSha256Sums({ root: dir, requireAll: true });
@@ -440,11 +440,11 @@ test('SHA256SUMS：完整打包生成 9 项清单，后续单项重打不覆盖�
   // 模拟后续单独重打 Web 与组件，以及 build-patch.mjs 的单文件更新调用
   await packWeb({ root: dir });
   await buildComponents({ root: dir });
-  execFileSync(process.execPath, [path.join(dir, 'scripts', 'update-sha256sums.mjs'), desktopZip], { cwd: dir });
+  execFileSync(process.execPath, [path.join(dir, 'scripts', 'update-sha256sums.mjs'), panelZip], { cwd: dir });
   assert.deepEqual([...parseSha256Sums(fs.readFileSync(output, 'utf8')).keys()], expected);
 
   // 旧版本残留必须被清理，篡改与缺件必须被 --check / --all 拒绝
-  fs.appendFileSync(output, `${'0'.repeat(64)}  kimi-code-monitor-web-v0.0.1.zip\n${'0'.repeat(64)}  releases/pet/kcm-pet-v0.0.1.zip\n`);
+  fs.appendFileSync(output, `${'0'.repeat(64)}  kcm-web-v0.0.1.zip\n${'0'.repeat(64)}  releases/pet/kcm-pet-v0.0.1.zip\n`);
   updateSha256Sums({ root: dir });
   assert.deepEqual([...parseSha256Sums(fs.readFileSync(output, 'utf8')).keys()], expected);
 
@@ -468,15 +468,20 @@ test('SHA256SUMS：完整打包生成 9 项清单，后续单项重打不覆盖�
   fs.writeFileSync(petZip, savedPet);
   verifySha256Sums({ root: dir });
 
-  fs.rmSync(desktopZip);
+  fs.rmSync(panelZip);
   assert.throws(() => updateSha256Sums({ root: dir, requireAll: true }), /缺少发行资产/);
 });
 
-test('完整 packRelease：一次产出全部 9 个资产并通过完整 SHA256SUMS 校验', async (t) => {
+test('完整 packRelease：产出全部 9 个本地资产并通过校验，且不改动 releases/ 入库包、registry 与 releases/SHA256SUMS', async (t) => {
   const dir = await makeFixture(t);
+  fs.cpSync(path.join(ROOT, 'releases'), path.join(dir, 'releases'), { recursive: true });
+  const registryBefore = sha256File(path.join(dir, 'releases', 'registry.json'));
+  const sumsBefore = fs.readFileSync(path.join(dir, 'releases', 'SHA256SUMS'), 'utf8');
   const result = await packRelease({ root: dir });
   assert.equal(result.checksums.size, 9);
   assert.deepEqual([...result.checksums.keys()], expectedReleaseAssets(dir));
+  assert.equal(sha256File(path.join(dir, 'releases', 'registry.json')), registryBefore, 'packRelease 不改入库 registry.json');
+  assert.equal(fs.readFileSync(path.join(dir, 'releases', 'SHA256SUMS'), 'utf8'), sumsBefore, 'packRelease 不改入库 releases/SHA256SUMS');
 });
 
 test('模拟仓库 raw HTTP(S) 下载 + SHA256：注册表地址可直接下载校验，无需 GitHub Release', async (t) => {

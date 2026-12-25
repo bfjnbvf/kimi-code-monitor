@@ -80,10 +80,6 @@ export async function packSkill({
 } = {}) {
   const absoluteRoot = path.resolve(root);
   const skillManifest = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'components', 'skill', 'component.json'), 'utf8'));
-  const bridge = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'release', 'bridge.json'), 'utf8'));
-  const mainTarget = outFile
-    ? path.resolve(outFile)
-    : path.resolve(mainOutFile || path.join(absoluteRoot, bridge.skillAsset));
   const componentZip = path.join(releasesDir, 'skill', `kcm-skill-v${skillManifest.version}.zip`);
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-skill-stage-'));
   try {
@@ -99,6 +95,11 @@ export async function packSkill({
     }
     let output = componentZip;
     if (!componentOnly) {
+      // 仅需要额外主包副本时才读取临时桥接配置 bridge.json；componentOnly 与 bridge.json 完全解耦
+      const bridgeAssetName = outFile || mainOutFile
+        ? null
+        : JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'release', 'bridge.json'), 'utf8')).skillAsset;
+      const mainTarget = outFile ? path.resolve(outFile) : path.resolve(mainOutFile || path.join(absoluteRoot, bridgeAssetName));
       fs.mkdirSync(path.dirname(mainTarget), { recursive: true });
       fs.copyFileSync(componentZip, mainTarget);
       output = mainTarget;
@@ -114,10 +115,24 @@ export async function packSkill({
 }
 
 if (isMainModule(import.meta.url)) {
+  // CLI 本地打包（npm run pack:skill）：只在仓库根产 gitignore 的本地 zip，不覆盖 releases/ 入库包、registry 或哈希清单
   const root = DEFAULT_ROOT;
-  const { output, componentZip } = await packSkill({ root, updateChecksums: true });
-  const entries = readZip(fs.readFileSync(output));
-  console.log(`已生成 ${path.basename(output)}`);
-  console.log(formatZipListing(entries));
-  console.log(`已同步组件包 ${path.relative(root, componentZip)}`);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-skill-cli-'));
+  try {
+    const version = JSON.parse(fs.readFileSync(path.join(root, 'components', 'skill', 'component.json'), 'utf8')).version;
+    const { componentZip } = await packSkill({
+      root,
+      componentOnly: true,
+      updateChecksums: false,
+      releasesDir: path.join(tmp, 'releases'),
+    });
+    const out = path.join(root, `kcm-skill-v${version}.zip`);
+    fs.copyFileSync(componentZip, out);
+    const entries = readZip(fs.readFileSync(out));
+    console.log(`已生成 ${path.basename(out)}`);
+    console.log(formatZipListing(entries));
+    console.log('仅生成本地包，未改动 releases/ 入库包、registry.json 或 releases/SHA256SUMS');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }

@@ -8,7 +8,7 @@
 
 ## 安装（发行 zip）
 
-从仓库发行目录下载 [kimi-code-monitor-cli-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kimi-code-monitor-cli-v4.0.1.zip) 与清单 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)，核对清单中 `releases/cli/kimi-code-monitor-cli-v4.0.1.zip` 对应行的 SHA-256（macOS：`shasum -a 256 kimi-code-monitor-cli-v4.0.1.zip`；Windows：`Get-FileHash .\kimi-code-monitor-cli-v4.0.1.zip -Algorithm SHA256`），解压后：
+从仓库发行目录下载 [kcm-cli-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kcm-cli-v4.0.1.zip) 与清单 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)，核对清单中 `releases/cli/kcm-cli-v4.0.1.zip` 对应行的 SHA-256（macOS：`shasum -a 256 kcm-cli-v4.0.1.zip`；Windows：`Get-FileHash .\kcm-cli-v4.0.1.zip -Algorithm SHA256`），解压后：
 
 ```bash
 node scripts/install-cli-hud.mjs --width 120

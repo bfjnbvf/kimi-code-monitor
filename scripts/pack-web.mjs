@@ -9,7 +9,7 @@ import { isMainModule } from './lib/is-main.mjs';
 
 const DEFAULT_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-export const WEB_TOP_LEVEL_FILES = ['manifest.json', 'content.css', 'popup.css', 'popup.html', 'README.md', 'LICENSE'];
+export const WEB_TOP_LEVEL_FILES = ['manifest.json', 'component.json', 'content.css', 'popup.css', 'popup.html', 'README.md', 'LICENSE'];
 export const WEB_DIST_FILES = ['dist/background.js', 'dist/content.js', 'dist/popup.js'];
 export const WEB_STATIC_DIRS = ['icons', 'rive', 'rules'];
 export const FORBIDDEN_WEB_ENTRY_RE = /(?:^|\/)(?:hud\.cjs|quota-worker\.cjs|panel-app\.js|node_modules|src|scripts|tests|docs|components|skill)(?:\/|$)|\.map$|\.DS_Store$|~$/;
@@ -20,10 +20,16 @@ export function isAllowedWebEntry(name) {
   return WEB_STATIC_DIRS.some((dir) => name.startsWith(`${dir}/`) && !name.endsWith('/'));
 }
 
+function diskSourceForEntry(root, relative) {
+  return relative === 'component.json'
+    ? path.join(root, 'components', 'web', 'component.json')
+    : path.join(root, relative);
+}
+
 export function collectWebEntries(root) {
   const entries = [];
   for (const relative of [...WEB_TOP_LEVEL_FILES, ...WEB_DIST_FILES]) {
-    const absolute = path.join(root, relative);
+    const absolute = diskSourceForEntry(root, relative);
     if (!fs.existsSync(absolute) || !fs.statSync(absolute).isFile()) {
       throw new Error(`Web 发行缺少必需文件：${relative}`);
     }
@@ -52,6 +58,11 @@ export function assertWebArchive(entries) {
   for (const required of [...WEB_TOP_LEVEL_FILES, ...WEB_DIST_FILES]) {
     if (!entries.has(required)) throw new Error(`Web ZIP 缺少必需条目：${required}`);
   }
+  const manifest = JSON.parse(entries.get('manifest.json').data.toString('utf8'));
+  const component = JSON.parse(entries.get('component.json').data.toString('utf8'));
+  if (manifest.version !== component.version) {
+    throw new Error(`Web ZIP 内 manifest.version=${manifest.version} 与 component.version=${component.version} 不一致`);
+  }
   if (!entries.has('rive/rive.js') || !entries.has('rive/rive.wasm')) throw new Error('Web ZIP 缺少 Rive 运行时');
 }
 
@@ -65,8 +76,12 @@ export async function packWeb({ root = DEFAULT_ROOT, build = true, outFile, upda
       killSignal: 'SIGKILL',
     });
   }
-  const { version } = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'manifest.json'), 'utf8'));
-  const output = outFile ? path.resolve(outFile) : path.join(absoluteRoot, `kimi-code-monitor-web-v${version}.zip`);
+  const manifestVersion = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'manifest.json'), 'utf8')).version;
+  const version = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'components', 'web', 'component.json'), 'utf8')).version;
+  if (manifestVersion !== version) {
+    throw new Error(`Web 版本不一致：components/web/component.json=${version}，manifest.json=${manifestVersion}`);
+  }
+  const output = outFile ? path.resolve(outFile) : path.join(absoluteRoot, `kcm-web-v${version}.zip`);
   fs.mkdirSync(path.dirname(output), { recursive: true });
   const entries = collectWebEntries(absoluteRoot);
   writeZip(output, entries);

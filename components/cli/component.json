@@ -1,0 +1,7 @@
+{
+  "id": "cli",
+  "name": "CLI 终端速度条",
+  "version": "4.0.1",
+  "description": "Kimi Code 终端底部状态栏 HUD（手动下载 zip 运行安装脚本）",
+  "channel": "manual"
+}

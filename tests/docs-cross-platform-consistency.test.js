@@ -14,18 +14,19 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
 const manifest = JSON.parse(read('manifest.json'));
 const panelVersion = JSON.parse(read('components', 'panel', 'component.json')).version;
-const cliHudVersion = JSON.parse(read('src', 'cli-hud', 'version.json')).version;
+const webVersion = JSON.parse(read('components', 'web', 'component.json')).version;
+const cliHudVersion = JSON.parse(read('components', 'cli', 'component.json')).version;
 const maintenance = read('skill', 'MAINTENANCE.md');
 const field = (name) => maintenance.match(new RegExp(`^${name}:\\s*(.+)$`, 'm'))?.[1].trim();
 
-// 每个交付物按自己的版本真源独立发布；单个文档里同一类资产引用的版本必须自洽。
+// 每个交付物按自己的 component.json 版本源独立发布；单个文档里同一类资产引用的版本必须自洽。
 function assertCurrentAssetVersions(text, label) {
-  const references = text.match(/kimi-code-monitor-(?:web|desktop|cli|skill)-v\d+\.\d+\.\d+\.zip/g) || [];
-  assert.ok(references.length > 0, `${label} 应引用版本化发行资产`);
+  const references = text.match(/kcm-(?:web|panel|cli)-v\d+(?:\.\d+)+\.zip/g) || [];
+  assert.ok(references.length > 0, `${label} 应引用统一命名的版本化发行资产`);
   const byKind = new Map();
   for (const asset of references) {
-    const kind = asset.match(/^kimi-code-monitor-([a-z]+)-v/)[1];
-    const version = asset.match(/-v(\d+\.\d+\.\d+)\.zip$/)[1];
+    const kind = asset.match(/^kcm-([a-z]+)-v/)[1];
+    const version = asset.match(/-v(\d+(?:\.\d+)+)\.zip$/)[1];
     if (!byKind.has(kind)) byKind.set(kind, new Set());
     byKind.get(kind).add(version);
   }
@@ -45,9 +46,9 @@ test('DESKTOP-PATCH、SKILL-INSTALL 与 CLI-HUD 的资产版本、过渡地址�
 
   assert.equal(desktopVersion, panelVersion);
   assert.equal(cliVersion, cliHudVersion);
-  const desktopAsset = `kimi-code-monitor-desktop-v${desktopVersion}.zip`;
-  const cliAsset = `kimi-code-monitor-cli-v${cliVersion}.zip`;
-  const expectedDesktopUrl = `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/desktop/${desktopAsset}`;
+  const desktopAsset = `kcm-panel-v${desktopVersion}.zip`;
+  const cliAsset = `kcm-cli-v${cliVersion}.zip`;
+  const expectedDesktopUrl = `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/panel/${desktopAsset}`;
   const expectedCliUrl = `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/${cliAsset}`;
 
   assert.ok(desktop.includes(expectedDesktopUrl), 'DESKTOP-PATCH 应包含当前桌面补丁仓库 raw 直链');
@@ -106,9 +107,10 @@ test('组件文档与注册表一致：仓库发行目录地址、内嵌 changel
   for (const entry of Object.values(registry.components)) {
     assert.ok(sums.has(componentPayloadPath(entry.url)), `releases/SHA256SUMS 缺少 ${componentPayloadPath(entry.url)}`);
   }
-  assert.ok(sums.has(`releases/desktop/kimi-code-monitor-desktop-v${panelVersion}.zip`), 'releases/SHA256SUMS 缺少当前桌面补丁 zip');
-  assert.ok(sums.has(`releases/cli/kimi-code-monitor-cli-v${cliHudVersion}.zip`), 'releases/SHA256SUMS 缺少当前 CLI zip');
-  assert.ok(sums.has(`releases/web/kimi-code-monitor-web-v${manifest.version}.zip`), 'releases/SHA256SUMS 缺少当前 Web zip');
+  assert.ok(sums.has(`releases/panel/kcm-panel-v${panelVersion}.zip`), 'releases/SHA256SUMS 缺少当前面板两用 zip');
+  assert.ok(sums.has(`releases/cli/kcm-cli-v${cliHudVersion}.zip`), 'releases/SHA256SUMS 缺少当前 CLI zip');
+  assert.ok(sums.has(`releases/web/kcm-web-v${webVersion}.zip`), 'releases/SHA256SUMS 缺少当前 Web zip');
+  assert.equal(manifest.version, webVersion, 'manifest.version 与 components/web 版本一致');
 });
 
 test('宠物删除与面板联动清理作为用户数据默认保留的明确例外写入文档，且与清单和代码一致', () => {

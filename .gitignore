@@ -19,6 +19,7 @@ kimi-web-status-bar-v*.zip
 # 打包产物（zip 归档目录 + 根目录新生成的 zip；releases/ 下的版本化 zip 入库）
 dist-archive/
 /kimi-code-monitor-*.zip
+/kcm-*.zip
 kimi-code-monitor-v*-unpacked/
 
 # Chrome 加载解包扩展时生成

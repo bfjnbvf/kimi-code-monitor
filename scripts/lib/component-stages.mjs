@@ -79,7 +79,6 @@ export async function stagePanel({ root, destination }) {
   for (const name of ['component.json', 'adapter.mjs']) {
     copyFile(path.join(root, 'components', 'panel', name), path.join(destination, name));
   }
-  copyFile(path.join(root, 'src', 'client-app.mjs'), path.join(destination, 'client-app.mjs'));
   return destination;
 }
 

@@ -386,3 +386,43 @@ test('Node installer renders, updates and restores the original config', { skip:
     assert.equal(fs.readFileSync(path.join(home, 'tui.toml'), 'utf8'), original);
   } finally { fs.rmSync(home, { recursive: true }); }
 });
+
+test('打包后的 CLI 安装器通过符号链接目录路径调用仍会执行 main（realpath 入口判断）', { skip: process.platform === 'win32' }, async () => {
+  const { packCliHud } = await import('../scripts/pack-cli-hud.mjs');
+  const { readZip } = await import('../scripts/lib/zip.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-cli-symlink-install-'));
+  try {
+    const zipPath = path.join(root, 'cli.zip');
+    await packCliHud({ root: process.cwd(), outFile: zipPath, updateChecksums: false });
+    const realDir = path.join(root, 'real-unpack');
+    fs.mkdirSync(realDir, { recursive: true });
+    for (const [name, entry] of readZip(fs.readFileSync(zipPath))) {
+      if (entry.isDirectory) continue;
+      const dest = path.join(realDir, name);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, entry.data, { mode: entry.mode });
+    }
+    const aliasDir = path.join(root, 'alias-unpack');
+    fs.symlinkSync(fs.realpathSync(realDir), aliasDir, 'dir');
+
+    const home = path.join(root, 'kimi-home');
+    fs.mkdirSync(home, { recursive: true });
+    const original = '# keep\ntheme = "light"\n';
+    fs.writeFileSync(path.join(home, 'tui.toml'), original);
+    const kimi = path.join(root, 'fake-kimi');
+    fs.writeFileSync(kimi, '#!/bin/sh\nprintf \'%s\\n\' \'kimi 2.3.0\'\n');
+    fs.chmodSync(kimi, 0o755);
+
+    const scriptViaAlias = path.join(aliasDir, 'scripts', 'install-cli-hud.mjs');
+    const installed = spawnSync(process.execPath, [scriptViaAlias, '--home', home, '--kimi', kimi], { encoding: 'utf8' });
+    assert.equal(installed.status, 0, installed.stderr);
+    assert.ok(installed.stdout.trim().length > 0, '入口判断必须真正执行 main 并输出安装结果 JSON');
+    assert.notEqual(fs.readFileSync(path.join(home, 'tui.toml'), 'utf8'), original, '安装应已改写 tui.toml');
+
+    const uninstalled = spawnSync(process.execPath, [scriptViaAlias, '--home', home, '--kimi', kimi, '--uninstall'], { encoding: 'utf8' });
+    assert.equal(uninstalled.status, 0, uninstalled.stderr);
+    const restored = fs.readFileSync(path.join(home, 'tui.toml'), 'utf8');
+    assert.equal(restored.trimEnd(), original.trimEnd(), '--uninstall 也必须真正执行并还原原配置内容');
+    assert.ok(!restored.includes('status_line'), '卸载后 status_line 配置已移除');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

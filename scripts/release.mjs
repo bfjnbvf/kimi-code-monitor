@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// 单目标独立发版脚本：一次只升一个交付物并只更新它自己的 zip / registry 项 / 清单 / 文档链接。
-// 目标：web（Chrome 扩展）、cli（CLI HUD）、panel（面板组件 + 桌面手动补丁 zip）、pet、preview、search、skill。
+// 统一日常发版脚本：所有目标统一使用 components/<id>/component.json 版本真源与 components/<id>/CHANGELOG.md，
+// 产出统一命名 releases/<id>/kcm-<id>-v<version>.zip。panel 只产一个两用包（同时供手动 install.sh 与注册表）。
+// web / cli 为手动下载目标（不进 registry.json）；panel/pet/preview/search/skill 只更新 registry 对应一项。
 // 过渡期约束：绝不修改 skill/MAINTENANCE.md 桥接字段、绝不触碰未升版组件 zip 与注册表条目。
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,7 +16,6 @@ import { ensurePreviewBuilt } from './lib/preview.mjs';
 import { packSkill } from './lib/skill-package.mjs';
 import { packWeb } from './pack-web.mjs';
 import { packCliHud } from './pack-cli-hud.mjs';
-import { buildPatch } from './build-patch.mjs';
 import { sha256File, updateReleasesSha256Sums, verifyReleasesSha256Sums } from './lib/sha256sums.mjs';
 import { isMainModule } from './lib/is-main.mjs';
 
@@ -97,19 +97,47 @@ export function upsertChangelogEntry(text, version, notes = [], date = localDate
   return `${head ? `${head}\n\n` : ''}${block}\n`;
 }
 
+function hasChangelogVersion(text, version) {
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^##[ \\t]v?${escaped}(?:[ \\t（(]|$)`, 'm').test(String(text || ''));
+}
+
+// 把组件 changelog 中 nextVersion 的原文段落放到根 CHANGELOG 顶部（去掉根里已有的同版本节，防重复与错位）
+export function syncRootChangelogFromComponent(componentText, rootText, version) {
+  const sectionsOf = (text) => {
+    const source = String(text || '');
+    const re = /^##[ \t]+([^\r\n]+)$/gm;
+    const matches = [...source.matchAll(re)];
+    return matches.map((m, i) => {
+      const start = m.index;
+      const end = i + 1 < matches.length ? matches[i + 1].index : source.length;
+      const verMatch = m[1].match(/^v?(\d+(?:\.\d+)*)/);
+      return { start, end, version: verMatch ? verMatch[1] : null, block: source.slice(start, end).trimEnd() };
+    });
+  };
+  const target = sectionsOf(componentText).find((s) => s.version === version);
+  if (!target) throw new Error(`同步根 CHANGELOG 失败：组件 changelog 中找不到 v${version} 条目`);
+  const rootSections = sectionsOf(rootText);
+  const kept = rootSections.filter((s) => s.version !== version);
+  const firstStart = rootSections[0]?.start ?? String(rootText).length;
+  const headPart = String(rootText).slice(0, firstStart).trimEnd();
+  const rest = kept.map((s) => s.block).join('\n\n');
+  return `${headPart ? `${headPart}\n\n` : ''}${target.block}\n${rest ? `\n${rest}\n` : ''}`.replace(/\n{3,}/g, '\n\n');
+}
+
 function readCurrentVersion(root, target) {
-  if (target === 'web') return readJson(path.join(root, 'manifest.json')).version;
-  if (target === 'cli') return readJson(path.join(root, 'src', 'cli-hud', 'version.json')).version;
   return readJson(path.join(root, 'components', target, 'component.json')).version;
 }
 
 function changelogPath(root, target) {
-  if (target === 'web') return path.join(root, 'CHANGELOG.md');
-  if (target === 'cli') return path.join(root, 'src', 'cli-hud', 'CHANGELOG.md');
   return path.join(root, 'components', target, 'CHANGELOG.md');
 }
 
 function applyVersionSource(root, target, version) {
+  const componentFile = path.join(root, 'components', target, 'component.json');
+  const component = readJson(componentFile);
+  component.version = version;
+  writeJson(componentFile, component);
   if (target === 'web') {
     const manifestFile = path.join(root, 'manifest.json');
     const manifest = readJson(manifestFile);
@@ -123,26 +151,32 @@ function applyVersionSource(root, target, version) {
       if (name === 'package-lock.json' && data.packages?.['']) data.packages[''].version = version;
       writeJson(file, data);
     }
-    return;
   }
-  if (target === 'cli') {
-    writeJson(path.join(root, 'src', 'cli-hud', 'version.json'), { version });
-    return;
-  }
-  const componentFile = path.join(root, 'components', target, 'component.json');
-  const component = readJson(componentFile);
-  component.version = version;
-  writeJson(componentFile, component);
 }
 
-function replaceAssetLinks(text, kind, version) {
-  const filePrefix = `kimi-code-monitor-${kind}-v`;
-  const newFile = `${filePrefix}${version}.zip`;
-  const newUrl = `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/${kind}/${newFile}`;
-  const escapedPrefix = filePrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const urlRe = new RegExp(`https://raw\\.githubusercontent\\.com/bfjnbvf/kimi-code-monitor/main/releases/${kind}/${escapedPrefix}\\d+\\.\\d+\\.\\d+\\.zip`, 'g');
-  const fileRe = new RegExp(`${escapedPrefix}\\d+\\.\\d+\\.\\d+\\.zip`, 'g');
-  return String(text).replace(urlRe, newUrl).replace(fileRe, newFile);
+const ASSET_LINK_SPECS = {
+  web: { dir: 'web', newPrefix: 'kcm-web-v', oldPrefixes: ['kcm-web-v', 'kimi-code-monitor-web-v'], urlDirs: ['web'] },
+  cli: { dir: 'cli', newPrefix: 'kcm-cli-v', oldPrefixes: ['kcm-cli-v', 'kimi-code-monitor-cli-v'], urlDirs: ['cli'] },
+  panel: { dir: 'panel', newPrefix: 'kcm-panel-v', oldPrefixes: ['kcm-panel-v', 'kimi-code-monitor-desktop-v'], urlDirs: ['panel', 'desktop'] },
+};
+
+export function replaceAssetLinks(text, kind, version) {
+  const spec = ASSET_LINK_SPECS[kind];
+  if (!spec) return text;
+  const prefixGroup = spec.oldPrefixes.join('|');
+  const newFile = `${spec.newPrefix}${version}.zip`;
+  const newUrl = `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/${spec.dir}/${newFile}`;
+  const urlDirs = spec.urlDirs.join('|');
+  const urlRe = new RegExp(
+    `https://raw\\.githubusercontent\\.com/bfjnbvf/kimi-code-monitor/main/releases/(?:${urlDirs})/(?:${prefixGroup})\\d+(?:\\.\\d+)*\\.zip`,
+    'g',
+  );
+  const bareFileRe = new RegExp(`(?<![/\\w-])(?:${prefixGroup})\\d+(?:\\.\\d+)*\\.zip`, 'g');
+  const pathRe = new RegExp(`releases/(?:${urlDirs})/(?:${prefixGroup})\\d+(?:\\.\\d+)*\\.zip`, 'g');
+  return String(text)
+    .replace(urlRe, newUrl)
+    .replace(pathRe, `releases/${spec.dir}/${newFile}`)
+    .replace(bareFileRe, newFile);
 }
 
 function updateDocsForTarget(root, target, version, { docsUpdated } = {}) {
@@ -159,16 +193,16 @@ function updateDocsForTarget(root, target, version, { docsUpdated } = {}) {
       docsUpdated.push(cliDoc);
     }
   } else if (target === 'panel') {
-    const desktopDoc = path.join(root, 'docs', 'DESKTOP-PATCH.md');
-    fs.writeFileSync(desktopDoc, replaceAssetLinks(fs.readFileSync(desktopDoc, 'utf8'), 'desktop', version));
-    docsUpdated.push(desktopDoc);
+    for (const rel of ['docs/DESKTOP-PATCH.md', 'README.md', 'README.en.md']) {
+      const file = path.join(root, rel);
+      if (!fs.existsSync(file)) continue;
+      fs.writeFileSync(file, replaceAssetLinks(fs.readFileSync(file, 'utf8'), 'panel', version));
+      docsUpdated.push(file);
+    }
   }
 }
 
 function scopeForTarget(target) {
-  if (target === 'web') return ['releases/web/'];
-  if (target === 'cli') return ['releases/cli/'];
-  if (target === 'panel') return ['releases/panel/', 'releases/desktop/'];
   return [`releases/${target}/`];
 }
 
@@ -201,26 +235,25 @@ function updateRegistryEntry(root, target, zipPath, version) {
 async function buildTargetZips(root, target, version, workDir) {
   const zipPaths = [];
   if (target === 'web') {
-    const out = path.join(root, 'releases', 'web', `kimi-code-monitor-web-v${version}.zip`);
+    const out = path.join(root, 'releases', 'web', `kcm-web-v${version}.zip`);
     await packWeb({ root, build: true, outFile: out, updateChecksums: false });
     zipPaths.push(out);
     return zipPaths;
   }
   if (target === 'cli') {
-    const out = path.join(root, 'releases', 'cli', `kimi-code-monitor-cli-v${version}.zip`);
+    const out = path.join(root, 'releases', 'cli', `kcm-cli-v${version}.zip`);
     await packCliHud({ root, outFile: out, updateChecksums: false });
     zipPaths.push(out);
     return zipPaths;
   }
   if (target === 'panel') {
+    // 面板只打一个两用包：install.sh 供手动补丁，component.json/adapter.mjs 供注册表技能
     const panelStage = path.join(workDir, 'panel');
     await stagePanel({ root, destination: panelStage });
     const panelZip = path.join(root, 'releases', 'panel', `kcm-panel-v${version}.zip`);
     fs.mkdirSync(path.dirname(panelZip), { recursive: true });
     zipDirectory(panelStage, panelZip);
-    const desktopZip = path.join(root, 'releases', 'desktop', `kimi-code-monitor-desktop-v${version}.zip`);
-    await buildPatch({ root, outFile: desktopZip, updateChecksums: false });
-    zipPaths.push(panelZip, desktopZip);
+    zipPaths.push(panelZip);
     return zipPaths;
   }
 
@@ -254,24 +287,21 @@ async function verifyBuiltZips(root, target, version, zipPaths, workDir) {
   if (target === 'web') {
     const entries = readZip(fs.readFileSync(zipPaths[0]));
     const manifest = JSON.parse(entries.get('manifest.json').data.toString('utf8'));
-    if (manifest.version !== version) throw new Error(`Web zip 内 manifest.version=${manifest.version} 与目标 ${version} 不一致`);
+    const component = JSON.parse(entries.get('component.json').data.toString('utf8'));
+    if (manifest.version !== version || component.version !== version) {
+      throw new Error(`Web zip 内版本与目标 ${version} 不一致：manifest=${manifest.version}, component=${component.version}`);
+    }
     if (!entries.get('dist/background.js')?.data.length) throw new Error('Web zip 缺少 dist/background.js');
     return;
   }
   if (target === 'cli') {
     const entries = readZip(fs.readFileSync(zipPaths[0]));
     if (!entries.get('dist/hud.cjs')?.data.length) throw new Error('CLI zip 缺少 dist/hud.cjs');
+    const component = JSON.parse(entries.get('component.json').data.toString('utf8'));
+    if (component.version !== version) throw new Error(`CLI zip 内 component.version=${component.version} 与目标 ${version} 不一致`);
     return;
   }
-  for (const [index, zipPath] of zipPaths.entries()) {
-    if (target === 'panel' && index > 0) {
-      // 桌面手动补丁 zip 与 panel 共享载荷但不含 component.json（非 kcmctl 组件包）
-      const entries = readZip(fs.readFileSync(zipPath));
-      if (entries.get('kcm/VERSION')?.data.toString('utf8').trim() !== version) {
-        throw new Error(`${zipPath} 包内 kcm/VERSION 与目标 ${version} 不一致`);
-      }
-      continue;
-    }
+  for (const zipPath of zipPaths) {
     const checkDir = path.join(workDir, `verify-${path.basename(zipPath, '.zip')}`);
     const bytes = fs.readFileSync(zipPath);
     const manifest = await extractPackage(bytes, checkDir);
@@ -281,6 +311,7 @@ async function verifyBuiltZips(root, target, version, zipPaths, workDir) {
       if (!fs.existsSync(versionFile) || fs.readFileSync(versionFile, 'utf8').trim() !== version) {
         throw new Error(`${zipPath} 包内 kcm/VERSION 与目标 ${version} 不一致`);
       }
+      if (!fs.existsSync(path.join(checkDir, 'install.sh'))) throw new Error('panel 两用 zip 缺少手动安装脚本 install.sh');
     }
   }
 }
@@ -314,6 +345,23 @@ export async function verifyLocalInstall({ root, target, zipPaths, version }) {
     const fakeApp = path.join(tmp, 'Kimi Code.app', 'Contents', 'Resources', 'desktop-dist');
     fs.mkdirSync(fakeApp, { recursive: true });
     fs.writeFileSync(path.join(fakeApp, 'index.html'), '<html><head></head><body></body></html>\n');
+
+    // web / cli 为用户手动下载安装目标，不进注册表：只做隔离 zip 结构与版本静态预检
+    if (target === 'web' || target === 'cli') {
+      const checkDir = path.join(tmp, `${target}-check`);
+      const entries = readZip(fs.readFileSync(zipPaths[0]));
+      const component = JSON.parse(entries.get('component.json').data.toString('utf8'));
+      if (component.version !== version) throw new Error(`${target} 本地预检 component.json 版本不一致`);
+      if (target === 'web') {
+        const manifest = JSON.parse(entries.get('manifest.json').data.toString('utf8'));
+        if (manifest.version !== version || !entries.get('dist/background.js')?.data.length) {
+          throw new Error('web 本地预检 manifest 版本或 background.js 异常');
+        }
+      } else if (!entries.get('dist/hud.cjs')?.data.length || !entries.get('scripts/install-cli-hud.mjs')?.data.length) {
+        throw new Error('cli 本地预检缺少 hud.cjs 或安装脚本');
+      }
+      return `${target}：手动安装目标（不进 registry），已完成 zip / component.json 版本 / 必需文件隔离静态预检`;
+    }
 
     const kimiHome = path.join(tmp, 'kimi-home');
     const env = { ...process.env };
@@ -403,25 +451,35 @@ export async function runRelease({
   }
 
   const textFiles = [
+    path.join(absoluteRoot, 'components', target, 'component.json'),
     changelogPath(absoluteRoot, target),
     path.join(absoluteRoot, 'releases', 'registry.json'),
     path.join(absoluteRoot, 'releases', 'SHA256SUMS'),
     path.join(absoluteRoot, 'README.md'),
     path.join(absoluteRoot, 'README.en.md'),
+    path.join(absoluteRoot, 'CHANGELOG.md'),
     path.join(absoluteRoot, 'docs', 'CLI-HUD.md'),
     path.join(absoluteRoot, 'docs', 'DESKTOP-PATCH.md'),
   ];
   if (target === 'web') textFiles.push(path.join(absoluteRoot, 'manifest.json'), path.join(absoluteRoot, 'package.json'), path.join(absoluteRoot, 'package-lock.json'));
-  else if (target === 'cli') textFiles.push(path.join(absoluteRoot, 'src', 'cli-hud', 'version.json'));
-  else textFiles.push(path.join(absoluteRoot, 'components', target, 'component.json'));
+  if (target === 'preview') textFiles.push(path.join(absoluteRoot, 'components', 'preview', 'package-lock.json'));
 
   const snapshot = snapshotPaths([...textFiles, ...zipPaths]);
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-release-'));
   try {
     applyVersionSource(absoluteRoot, target, nextVersion);
     const changelogFile = changelogPath(absoluteRoot, target);
+    const cleanNotes = notes.map((note) => String(note).trim()).filter(Boolean);
+    if (!cleanNotes.length && !hasChangelogVersion(fs.readFileSync(changelogFile, 'utf8'), nextVersion)) {
+      throw new Error(`${target} 未提供 --note 且 components/${target}/CHANGELOG.md 尚无 v${nextVersion} 条目，请先补充更新记录或传 --note`);
+    }
     const nextChangelog = upsertChangelogEntry(fs.readFileSync(changelogFile, 'utf8'), nextVersion, notes);
     fs.writeFileSync(changelogFile, nextChangelog);
+    // Web 扩展同步根 CHANGELOG.md：直接取组件 changelog 里该版本的原文节放到顶部，绝不写占位文字
+    if (target === 'web') {
+      const rootChangelogFile = path.join(absoluteRoot, 'CHANGELOG.md');
+      fs.writeFileSync(rootChangelogFile, syncRootChangelogFromComponent(nextChangelog, fs.readFileSync(rootChangelogFile, 'utf8'), nextVersion));
+    }
 
     const docsUpdated = [];
     updateDocsForTarget(absoluteRoot, target, nextVersion, { docsUpdated });
@@ -429,6 +487,7 @@ export async function runRelease({
     const builtZips = await buildTargetZips(absoluteRoot, target, nextVersion, workDir);
     await verifyBuiltZips(absoluteRoot, target, nextVersion, builtZips, workDir);
 
+    // web / cli 为手动下载包，不写 registry.json；其余注册表组件只更新自己那一项
     if (COMPONENT_TARGETS.includes(target)) {
       updateRegistryEntry(absoluteRoot, target, builtZips[0], nextVersion);
     }
@@ -450,14 +509,6 @@ export async function runRelease({
 }
 
 function plannedZipPaths(root, target, version) {
-  if (target === 'web') return [path.join(root, 'releases', 'web', `kimi-code-monitor-web-v${version}.zip`)];
-  if (target === 'cli') return [path.join(root, 'releases', 'cli', `kimi-code-monitor-cli-v${version}.zip`)];
-  if (target === 'panel') {
-    return [
-      path.join(root, 'releases', 'panel', `kcm-panel-v${version}.zip`),
-      path.join(root, 'releases', 'desktop', `kimi-code-monitor-desktop-v${version}.zip`),
-    ];
-  }
   return [path.join(root, 'releases', target, `kcm-${target}-v${version}.zip`)];
 }
 
@@ -488,10 +539,13 @@ export function parseArgs(argv) {
 
 function printHelp() {
   console.log(`用法：npm run release -- <target> [--bump patch|minor|major | --version x.y.z] [--note 文本]... [--allow-same] [--install-local] [--dry-run]
-目标：${TARGETS.join(' | ')}（panel 会同时产出对应版本的桌面手动补丁 zip）
+目标：${TARGETS.join(' | ')}
+  所有目标统一读 components/<id>/component.json 版本源、写 components/<id>/CHANGELOG.md、产 releases/<id>/kcm-<id>-v<版本>.zip。
+  panel 只产一个两用包（手动补丁 install.sh 与注册表共用）；web / cli 为手动下载包（不进 registry，只更新文档链接与哈希清单）。
+  汇总公告 Release 请用：npm run announce -- [--publish]（编号取面板版本，重号不发）。
 示例：
   npm run release -- pet --bump patch --note "修复素材列表刷新"
-  npm run release -- web --version 4.0.1 --allow-same --note "兼容官方授权页新域名"
+  npm run release -- web --bump patch --note "兼容新授权页"
   npm run release -- panel --bump patch --note "..." --install-local`);
 }
 
@@ -509,7 +563,7 @@ if (isMainModule(import.meta.url)) {
         console.log('dry-run：未写入或修改任何文件。');
       } else {
       for (const file of result.zipPaths) console.log(`  ${path.relative(process.cwd(), file)}`);
-      console.log('已同步对应 CHANGELOG、registry.json（仅目标组件）与 releases/SHA256SUMS（仅目标目录）。未修改 skill/MAINTENANCE.md。');
+      console.log(`已同步 components/${result.target}/CHANGELOG.md、${COMPONENT_TARGETS.includes(result.target) ? 'registry.json（仅目标项）' : '文档直链（不进 registry）'} 与 releases/SHA256SUMS（仅目标目录）。未修改 skill/MAINTENANCE.md。`);
       if (result.installSummary) console.log(`本地实测：${result.installSummary}`);
         console.log('尚未执行 git 提交或 GitHub Release；确认无误后手动提交并推送 main 即可通过仓库直链生效。');
       }

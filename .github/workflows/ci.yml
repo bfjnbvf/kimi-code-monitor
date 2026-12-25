@@ -45,7 +45,7 @@ jobs:
         run: |
           npm run pack
           npm run pack:patch
-          for pattern in 'kimi-code-monitor-skill-v*.zip' 'kimi-code-monitor-desktop-v*.zip' 'kimi-code-monitor-cli-v*.zip' 'kimi-code-monitor-web-v*.zip'; do
+          for pattern in 'kimi-code-monitor-skill-v*.zip' 'kcm-web-v*.zip' 'kcm-panel-v*.zip' 'kcm-cli-v*.zip'; do
             for f in $pattern; do
               test -s "$f"
               unzip -t "$f" >/dev/null

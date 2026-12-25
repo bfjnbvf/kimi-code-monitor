@@ -47,7 +47,7 @@ function makeFixture(t) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(ROOT, relative), target);
   }
-  for (const id of COMPONENT_IDS) {
+  for (const id of [...COMPONENT_IDS, 'web', 'cli']) {
     fs.cpSync(path.join(ROOT, 'components', id), path.join(dir, 'components', id), {
       recursive: true,
       filter: (source) => !['node_modules', 'dist'].includes(path.basename(source)),
@@ -150,7 +150,7 @@ test('单独发 search：独立升版且 --install-local 只做静态预检不�
   assert.ok(fs.existsSync(path.join(dir, 'releases', 'search', 'kcm-search-v0.2.1.zip')));
 });
 
-test('单独发 panel：kcm/VERSION 与包内 component.json 一致，同步桌面补丁与文档，隔离本地安装实测', async (t) => {
+test('单独发 panel：只产一个两用包，kcm/VERSION 与 component.json 一致，手动链接与注册表同源', async (t) => {
   const dir = makeFixture(t);
   const beforeOthers = nonTargetRegistryState(dir, 'panel');
   const manifestBefore = fs.readFileSync(path.join(dir, 'manifest.json'));
@@ -162,14 +162,15 @@ test('单独发 panel：kcm/VERSION 与包内 component.json 一致，同步桌�
 
   const registry = readJson(path.join(dir, 'releases', 'registry.json'));
   assert.equal(registry.components.panel.version, '4.1.0');
-  assert.ok(result.zipPaths.some((file) => file.endsWith('releases/desktop/kimi-code-monitor-desktop-v4.1.0.zip')));
-  for (const zipPath of result.zipPaths) {
-    const entries = readZip(fs.readFileSync(zipPath));
-    assert.equal(entries.get('kcm/VERSION').data.toString('utf8').trim(), '4.1.0');
-  }
+  assert.equal(result.zipPaths.length, 1, 'panel 只产一个 zip');
+  assert.ok(result.zipPaths[0].endsWith('releases/panel/kcm-panel-v4.1.0.zip'));
+  const entries = readZip(fs.readFileSync(result.zipPaths[0]));
+  assert.equal(entries.get('kcm/VERSION').data.toString('utf8').trim(), '4.1.0');
+  assert.ok(entries.get('install.sh') && entries.get('install.cmd'), '两用 zip 含手动安装脚本');
+  assert.equal(registry.components.panel.url, `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/panel/kcm-panel-v4.1.0.zip`);
   const doc = fs.readFileSync(path.join(dir, 'docs', 'DESKTOP-PATCH.md'), 'utf8');
-  assert.ok(doc.includes('releases/desktop/kimi-code-monitor-desktop-v4.1.0.zip'));
-  assert.ok(!doc.includes('desktop-v4.0.1.zip'), '旧面板补丁文件名应从文档更新');
+  assert.ok(doc.includes('releases/panel/kcm-panel-v4.1.0.zip'), '手动补丁文档链接指向同一两用包');
+  assert.ok(!doc.includes('desktop-v4.0.1.zip') && !doc.includes('kimi-code-monitor-desktop-v'), '旧面板补丁文件名与旧命名不应再出现');
   assert.match(result.installSummary, /installed\.json 版本 4\.1\.0/);
 });
 
@@ -190,25 +191,32 @@ test('单独发 skill：组件 zip 用技能版本，MAINTENANCE 冻结，本地
   assert.equal(fs.existsSync(path.join(dir, 'kimi-code-monitor-skill-v4.0.1.zip')), false, '单发 skill 不应写根桥接 zip');
 });
 
-test('单独发 web 与 cli：各自版本文件、文档直链与 zip 同步，registry 保持不变', async (t) => {
+test('单独发 web 与 cli：component.json 版本源、新命名 zip 与文档直链同步，registry 保持不变', async (t) => {
   const dir = makeFixture(t);
   const registryBefore = fs.readFileSync(path.join(dir, 'releases', 'registry.json'));
 
-  const web = await runRelease({ root: dir, target: 'web', bump: 'patch', notes: ['Web 独立发版测试'] });
+  const web = await runRelease({ root: dir, target: 'web', bump: 'patch', notes: ['Web 独立发版测试'], installLocal: true });
   assert.equal(web.version, '4.0.2');
+  assert.equal(readJson(path.join(dir, 'components', 'web', 'component.json')).version, '4.0.2');
   assert.equal(readJson(path.join(dir, 'manifest.json')).version, '4.0.2');
   assert.equal(readJson(path.join(dir, 'package.json')).version, '4.0.2');
   assert.equal(readJson(path.join(dir, 'package-lock.json')).packages[''].version, '4.0.2');
+  assert.ok(web.zipPaths[0].endsWith('releases/web/kcm-web-v4.0.2.zip'));
+  assert.match(web.installSummary, /手动安装目标/);
   const webEntries = readZip(fs.readFileSync(web.zipPaths[0]));
-  assert.ok(webEntries.get('README.md').data.toString('utf8').includes('web-v4.0.2.zip'), 'Web 包内 README 应已是新链接');
+  assert.ok(webEntries.get('README.md').data.toString('utf8').includes('kcm-web-v4.0.2.zip'), 'Web 包内 README 应已是新链接');
   assert.ok(webEntries.get('dist/background.js').data.toString('utf8').includes('www.kimi.com'), 'Web 包内 background.js 应包含当前源码');
+  assert.equal(JSON.parse(webEntries.get('component.json').data.toString('utf8')).version, '4.0.2');
   assert.ok(registryBefore.equals(fs.readFileSync(path.join(dir, 'releases', 'registry.json'))), 'web 发版不应改组件 registry');
 
-  const cli = await runRelease({ root: dir, target: 'cli', bump: 'minor', notes: ['CLI 独立发版测试'] });
+  const cli = await runRelease({ root: dir, target: 'cli', bump: 'minor', notes: ['CLI 独立发版测试'], installLocal: true });
   assert.equal(cli.version, '4.1.0');
-  assert.equal(readJson(path.join(dir, 'src', 'cli-hud', 'version.json')).version, '4.1.0');
+  assert.equal(readJson(path.join(dir, 'components', 'cli', 'component.json')).version, '4.1.0');
+  assert.ok(cli.zipPaths[0].endsWith('releases/cli/kcm-cli-v4.1.0.zip'));
+  assert.match(cli.installSummary, /手动安装目标/);
   const cliEntries = readZip(fs.readFileSync(cli.zipPaths[0]));
-  assert.ok(cliEntries.get('docs/CLI-HUD.md').data.toString('utf8').includes('cli-v4.1.0.zip'), 'CLI 包内文档应已是新版本链接');
+  assert.ok(cliEntries.get('docs/CLI-HUD.md').data.toString('utf8').includes('kcm-cli-v4.1.0.zip'), 'CLI 包内文档应已是新命名链接');
+  assert.equal(JSON.parse(cliEntries.get('component.json').data.toString('utf8')).version, '4.1.0');
   assert.ok(registryBefore.equals(fs.readFileSync(path.join(dir, 'releases', 'registry.json'))), 'cli 发版不应改组件 registry');
 
 });
@@ -262,4 +270,23 @@ test('打包后技能 zip 内脚本：check-update.mjs 与 kcmctl.mjs 各自只�
   ], { env, encoding: 'utf8' });
   assert.equal(statusRun.status, 0, statusRun.stderr);
   assert.ok(JSON.parse(statusRun.stdout).components);
+});
+
+test('release：Web 不带 --note 时用组件 changelog 原文节同步根 CHANGELOG；无记录且无 --note 拒绝并回滚', async (t) => {
+  const dir = makeFixture(t);
+  fs.writeFileSync(path.join(dir, 'components', 'web', 'CHANGELOG.md'), '# Web 扩展更新记录\n\n## v4.0.2（2026-12-25）\n\n- 手写的 Web 新特性说明\n');
+  const webResult = await runRelease({ root: dir, target: 'web', bump: 'patch' });
+  assert.equal(webResult.version, '4.0.2');
+  const rootChangelog = fs.readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8');
+  assert.match(rootChangelog, /^## v4\.0\.2（2026-12-25）/m, '根 changelog 顶部即新版本');
+  assert.ok(rootChangelog.includes('- 手写的 Web 新特性说明'), '根 changelog 同步组件原文而非占位文字');
+  assert.ok(!rootChangelog.includes('版本更新。'), '不写占位条目');
+  assert.equal((rootChangelog.match(/^## v4\.0\.2/gm) || []).length, 1, '同版本节只有一份');
+
+  // 组件与根都没有下一版内容且不带 --note：应拒绝，并完整回滚版本文件
+  const componentFile = path.join(dir, 'components', 'web', 'component.json');
+  const beforeVersion = fs.readFileSync(componentFile, 'utf8');
+  await assert.rejects(runRelease({ root: dir, target: 'web', bump: 'minor' }), /未提供 --note/);
+  assert.equal(fs.readFileSync(componentFile, 'utf8'), beforeVersion, '失败回滚 component.json 版本');
+  assert.equal(readJson(path.join(dir, 'manifest.json')).version, '4.0.2', '失败回滚 manifest.json 版本');
 });

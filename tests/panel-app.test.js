@@ -1838,3 +1838,41 @@ test('panel-app：速度与右上角 TTFT 同一步（对齐官方调试），�
     window.close();
   }
 });
+
+test('panel-app（bridge）：重放与重复的 turn.ended 去重不重复累加耗时折线，重放样本带轮末标记', async () => {
+  const { window } = createPage();
+  try {
+    setVisibleConfig(window);
+    const ready = new Promise((resolve) => window.addEventListener('kcm:panel-ready', resolve));
+    injectScript(window, 'dist/panel-app.js');
+    await ready;
+    await tick(window, 20);
+    const push = (msg) => window.__kcm.push(msg);
+    const durationPoints = () => window.document.querySelectorAll('#ksb-duration-spark .ksb-spark-pt').length;
+    const usage = { inputOther: 100, inputCacheRead: 0, inputCacheCreation: 0, output: 200 };
+
+    push({ v: 1, type: 'event', event: {
+      type: 'turn.step.completed', kcmReplay: true, kcmReplayHistory: true,
+      payload: { turnId: 't1', stepId: 't1.1', usage, llmStreamDurationMs: 2000, llmFirstTokenLatencyMs: 800 }
+    } });
+    const replayEnd = {
+      v: 1, type: 'event',
+      event: { type: 'turn.ended', kcmReplay: true, kcmReplayHistory: true, payload: { turnId: 't1', durationMs: 5000 } }
+    };
+    push(replayEnd);
+    push(replayEnd); // 模拟 WS 重连后同一段历史快照再次重放
+
+    assert.equal(durationPoints(), 1, '重放两轮次结束事件只记一条 turnDurations 样本');
+    assert.ok(window.document.getElementById('ksb-speed-spark').innerHTML.includes('本轮结束'), '重放 turn.ended 给样本打上 turnEnd 轮末标记');
+
+    // 实时同轮重复 turn.ended 也不重复累计
+    push({ v: 1, type: 'event', event: { type: 'turn.ended', payload: { turnId: 't1', durationMs: 5000 } } });
+    assert.equal(durationPoints(), 1, '实时重复 turn.ended 被轮次去重');
+
+    // 新轮正常累计为 2 条
+    push({ v: 1, type: 'event', event: { type: 'turn.ended', payload: { turnId: 't2', durationMs: 8000 } } });
+    assert.equal(durationPoints(), 2, '新轮次 turn.ended 正常计入');
+  } finally {
+    window.close();
+  }
+});

@@ -52,6 +52,7 @@ node scripts/install-cli-hud.mjs --uninstall
 `;
 
 export const CLI_EXPECTED_FILES = [
+  'component.json',
   'README.md',
   'LICENSE',
   'dist/hud.cjs',
@@ -62,7 +63,7 @@ export const CLI_EXPECTED_FILES = [
 ];
 
 export function readCliHudVersion(root = DEFAULT_ROOT) {
-  return JSON.parse(fs.readFileSync(path.join(root, 'src', 'cli-hud', 'version.json'), 'utf8')).version;
+  return JSON.parse(fs.readFileSync(path.join(root, 'components', 'cli', 'component.json'), 'utf8')).version;
 }
 
 export async function packCliHud({ root = DEFAULT_ROOT, outFile, updateChecksums = true } = {}) {
@@ -76,17 +77,18 @@ export async function packCliHud({ root = DEFAULT_ROOT, outFile, updateChecksums
     killSignal: 'SIGKILL',
   });
   const version = readCliHudVersion(absoluteRoot);
-  const output = outFile ? path.resolve(outFile) : path.join(absoluteRoot, `kimi-code-monitor-cli-v${version}.zip`);
+  const output = outFile ? path.resolve(outFile) : path.join(absoluteRoot, `kcm-cli-v${version}.zip`);
   fs.mkdirSync(path.dirname(output), { recursive: true });
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-cli-stage-'));
   try {
-    for (const relative of CLI_EXPECTED_FILES.filter((name) => name !== 'README.md')) {
+    for (const relative of CLI_EXPECTED_FILES.filter((name) => name !== 'README.md' && name !== 'component.json')) {
       const source = path.join(absoluteRoot, relative);
       if (!fs.existsSync(source) || fs.statSync(source).size === 0) throw new Error(`CLI HUD 缺少构建产物或文件：${relative}`);
       const target = path.join(stage, relative);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.copyFileSync(source, target);
     }
+    fs.copyFileSync(path.join(absoluteRoot, 'components', 'cli', 'component.json'), path.join(stage, 'component.json'));
     fs.writeFileSync(path.join(stage, 'README.md'), CLI_README(version));
     zipDirectory(stage, output);
   } finally {
