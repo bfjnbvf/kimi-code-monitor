@@ -122,6 +122,15 @@ test('module selection, ordering, duration, cache rate and optional metrics', ()
   assert.match(callHud('render', payload, { quota: { authRequired: true } }, 120, false, ['quotaStatus']), /需登录/);
 });
 
+test('CLI HUD speed uses the official 50ms minimum stream threshold', () => {
+  const step = (llmStreamDurationMs, output) => ({
+    type: 'context.append_loop_event',
+    event: { type: 'step.end', llmStreamDurationMs, usage: { output } }
+  });
+  assert.equal(callHud('parse_activity', jsonl([step(50, 100)])).speed, 2000);
+  assert.equal(callHud('parse_activity', jsonl([step(49, 100)])).speed, undefined);
+});
+
 test('waiting and every turn ending use idle like the web panel', () => {
   const rows = [{ type: 'turn.prompt' }, { type: 'context.append_loop_event', event: { type: 'tool.call', name: 'Read', toolCallId: 'a' } }, { type: 'interaction.request', id: 'approval' }, { type: 'context.append_loop_event', event: { type: 'tool.result', toolCallId: 'a' } }];
   assert.equal(callHud('parse_activity', jsonl(rows)).status, 'idle');

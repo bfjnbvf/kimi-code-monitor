@@ -184,3 +184,35 @@ test('协议 3 通过 item.updated 补发 set.debug 时回填计时，供随后�
   assert.equal(stepEvents[0].payload.llmTiming.llmStreamDurationMs, 2_500);
   assert.equal(stepEvents[0].payload.llmTiming.llmFirstTokenLatencyMs, 650);
 });
+
+test('协议 3 忽略 model_context 项，不占用映射也不污染同步骤计时', () => {
+  const transcript = createProtocol3Transcript();
+  transcript.events({
+    type: 'item.ended', session_id: 's1', agent_id: 'main', turn_id: 't10',
+    item: {
+      item_id: 'ctx-1', type: 'model_context', step_index: 1, status: 'ended',
+      debug: { timing: { stream_ms: 10, first_token_ms: 10 } }
+    }
+  });
+  transcript.events({
+    type: 'item.ended', session_id: 's1', agent_id: 'main', turn_id: 't10',
+    item: {
+      item_id: 'assistant-10', type: 'assistant_message', step_index: 1, status: 'ended',
+      debug: { timing: { stream_ms: 2_000, first_token_ms: 400 } }
+    }
+  });
+  // 即使 model_context 排在后面、step_index 相同且带假 timing，也不能覆盖真实 assistant 的计时
+  transcript.events({
+    type: 'item.ended', session_id: 's1', agent_id: 'main', turn_id: 't10',
+    item: {
+      item_id: 'ctx-2', type: 'model_context', step_index: 1, status: 'ended',
+      debug: { timing: { stream_ms: 10, first_token_ms: 10 } }
+    }
+  });
+  const stepEvents = transcript.events({
+    type: 'turn.updated', session_id: 's1', agent_id: 'main', turn_id: 't10',
+    step: { index: 1, outcome: 'completed', usage: protocol3Usage }
+  });
+  assert.equal(stepEvents[0].payload.llmTiming.llmStreamDurationMs, 2_000);
+  assert.equal(stepEvents[0].payload.llmTiming.llmFirstTokenLatencyMs, 400);
+});

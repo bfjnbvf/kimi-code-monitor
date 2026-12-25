@@ -252,7 +252,7 @@ function handleEvent(message) {
       if (hasSeq) lastUsageSeq = Math.max(lastUsageSeq, seq);
     } else if (message.type === 'turn.ended' || message.type === 'turn.completed') {
       const replayDuration = Number(payload.durationMs ?? payload.duration_ms ?? payload.duration);
-      if (Number.isFinite(replayDuration) && replayDuration > 0) {
+      if (Number.isFinite(replayDuration) && replayDuration > 0 && !isSubagentEvent(message, payload)) {
         recordTurnDuration(replayDuration);
       }
     }
@@ -318,7 +318,7 @@ function handleEvent(message) {
     case 'turn.ended':
     case 'turn.completed': {
       const duration = Number(payload.durationMs ?? payload.duration_ms ?? payload.duration);
-      if (Number.isFinite(duration) && duration > 0) recordTurnDuration(duration);
+      if (Number.isFinite(duration) && duration > 0 && !isSubagentEvent(message, payload)) recordTurnDuration(duration);
       clearToolStatus();
       setAgentStatus('idle');
       // 折线图：本轮最后一个 step 样本加常驻大节点，区分轮内调用与整轮结束

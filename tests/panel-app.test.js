@@ -1814,6 +1814,10 @@ test('panel-app：速度与右上角 TTFT 同一步（对齐官方调试），�
     assert.equal(stored.modules.speed.durationFormat, 'total');
     assert.equal(stored.modules.duration.durationFormat, 'total');
 
+    push({ v: 1, type: 'event', event: { agent_id: 'agent-1', type: 'turn.ended', payload: { turnId: 'sub-turn', durationMs: 99000 } } });
+    assert.equal(text('ksb-duration-val'), '20.0s', '子代理 turn.ended 不覆盖上轮总耗时');
+    assert.equal(text('ksb-duration-value'), '20.0s');
+
     widget.querySelector('.ksb-module[data-module="duration"] .ksb-module-badge')
       .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
     assert.ok(menu.querySelector('[data-kind="durationFormat"][data-value="total"].ksb-on'), '耗时模块菜单与速度菜单同步');

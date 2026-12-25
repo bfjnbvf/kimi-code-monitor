@@ -295,7 +295,7 @@ export function parseActivity(text) {
         if (!active.size) result.status = 'thinking';
         const duration = event.llmStreamDurationMs;
         const output = usageBucket(event.usage).output;
-        if (finite(duration) && duration >= 100 && output > 0) result.speed = output / (duration / 1000);
+        if (finite(duration) && duration >= 50 && output > 0) result.speed = output / (duration / 1000);
       }
       if (interactions.size) result.status = workStatus('idle');
     }

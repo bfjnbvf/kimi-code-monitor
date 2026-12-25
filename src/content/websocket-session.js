@@ -495,12 +495,13 @@ export function createWebSocketSession(deps) {
           handleStepCompleted(replayPayload, replayAgent);
         }
       } else if (message.type === 'turn.ended' || message.type === 'turn.completed') {
-        const turnKey = replayPayload.turnId || '';
+        const replayTurnAgent = eventAgentId(message, replayPayload);
+        const turnKey = replayPayload.turnId ? `${replayTurnAgent}:${replayPayload.turnId}` : '';
         const alreadyRecorded = turnKey
           ? completedTurnIds.has(turnKey)
           : Number.isFinite(replaySeq) && replaySeq <= prevTurnSeq;
         if (!alreadyRecorded) {
-          pushReplayedTurnDuration(replayPayload);
+          if (replayTurnAgent === 'main') pushReplayedTurnDuration(replayPayload);
           rememberEvent(completedTurnIds, turnKey);
           if (!replayHistory) scheduleCliUsageRefresh();
         }
@@ -580,12 +581,13 @@ export function createWebSocketSession(deps) {
       case 'turn.ended':
       case 'turn.completed': {
         const turnSequence = seq;
-        const turnKey = payload.turnId || '';
+        const turnAgent = eventAgentId(message, payload);
+        const turnKey = payload.turnId ? `${turnAgent}:${payload.turnId}` : '';
         const alreadyRecorded = turnKey
           ? completedTurnIds.has(turnKey)
           : turnSequence != null && turnSequence <= lastTurnSeq;
         const duration = toNumber(payload.durationMs ?? payload.duration_ms ?? payload.duration);
-        if (!alreadyRecorded && duration > 0) {
+        if (!alreadyRecorded && duration > 0 && turnAgent === 'main') {
           recordTurnDuration(duration);
         }
         if (turnSequence != null) lastTurnSeq = Math.max(lastTurnSeq, turnSequence);

@@ -121,7 +121,7 @@ export function createProtocol3Transcript() {
   }
 
   function noteItem(message, turnId, item) {
-    if (!item || typeof item !== 'object') return;
+    if (!item || typeof item !== 'object' || item.type === 'model_context') return;
     const agentId = message.agent_id || 'main';
     if (item.item_id) {
       rememberBounded(itemTypes, protocol3StepKey(agentId, turnId, item.item_id), item.type);
