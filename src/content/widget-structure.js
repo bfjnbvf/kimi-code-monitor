@@ -106,7 +106,7 @@ const MODULE_HTML = {
     <svg class="ksb-spark ksb-spark-speed" id="ksb-speed-spark" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>`,
   duration: () => `
     <div class="ksb-stat">
-      <span class="ksb-stat-label" id="ksb-duration-label">${t('上轮 TTFT')}</span>
+      <span class="ksb-stat-label" id="ksb-duration-label">${t('最近 TTFT')}</span>
       <span class="ksb-stat-value" id="ksb-duration-value">--</span>
     </div>
     <svg class="ksb-spark ksb-spark-duration" id="ksb-duration-spark" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>`,

@@ -253,7 +253,7 @@ function handleEvent(message) {
     } else if (message.type === 'turn.ended' || message.type === 'turn.completed') {
       const replayDuration = Number(payload.durationMs ?? payload.duration_ms ?? payload.duration);
       if (Number.isFinite(replayDuration) && replayDuration > 0) {
-        recordTurnDuration(replayDuration, payload.turnId || '');
+        recordTurnDuration(replayDuration);
       }
     }
     renderAll();
@@ -318,7 +318,7 @@ function handleEvent(message) {
     case 'turn.ended':
     case 'turn.completed': {
       const duration = Number(payload.durationMs ?? payload.duration_ms ?? payload.duration);
-      if (Number.isFinite(duration) && duration > 0) recordTurnDuration(duration, payload.turnId || '');
+      if (Number.isFinite(duration) && duration > 0) recordTurnDuration(duration);
       clearToolStatus();
       setAgentStatus('idle');
       // 折线图：本轮最后一个 step 样本加常驻大节点，区分轮内调用与整轮结束
@@ -503,7 +503,6 @@ function cachePanelState(sid) {
     cacheReadTokens: metrics.cacheReadTokens,
     cacheCreationTokens: metrics.cacheCreationTokens,
     lastDuration: metrics.lastDuration,
-    lastTtft: metrics.lastTtft,
     agentStatus: metrics.agentStatus,
     petStatusSince: getPetStatusSince(),
     sessionSamples: sessionSamples.slice(),
@@ -537,7 +536,6 @@ function restorePanelState(sid) {
   metrics.cacheReadTokens = cached.cacheReadTokens;
   metrics.cacheCreationTokens = cached.cacheCreationTokens;
   metrics.lastDuration = cached.lastDuration;
-  metrics.lastTtft = cached.lastTtft || 0;
   metrics.agentStatus = cached.agentStatus;
   // 复制再挂到 live 数组：后续 push/shift 不能回写缓存条目
   sessionSamples.length = 0;

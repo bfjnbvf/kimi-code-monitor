@@ -453,6 +453,7 @@ test('协议 3：无旧握手时订阅，历史不双算，实时速度与子代
     assert.ok(subscription, '旧握手缺席后应发送新版订阅');
     assert.equal(subscription.session_id, SESSION_ID);
     assert.deepEqual(subscription.agent_ids, ['main']);
+    assert.equal(subscription.debug_context, true, '协议 3 订阅应开启 debug_context 以获取实测计时');
     assert.equal(ws.sent.some((frame) => frame.type === 'client_hello'), false);
 
     ws.message({ type: 'response', request_id: subscription.request_id, code: 0 });
@@ -487,6 +488,7 @@ test('协议 3：无旧握手时订阅，历史不双算，实时速度与子代
     ws.message({ type: 'turn.updated', session_id: SESSION_ID, agent_id: 'main', turn_id: 't1', step: liveStep });
     assert.equal(text('ksb-input-tokens'), '2.6k');
     assert.equal(text('ksb-output-tokens'), '1.3k', '同一步骤只累计一次');
+    assert.equal(text('ksb-speed-val'), '--', '缺 stream_ms 时不按时间戳估算速度');
 
     ws.message({
       type: 'task', session_id: SESSION_ID, agent_id: 'main', task_id: 'task-1',
@@ -512,7 +514,23 @@ test('协议 3：无旧握手时订阅，历史不双算，实时速度与子代
     });
     assert.equal(text('ksb-input-tokens'), '2.6k', '不同代理的同序号步骤独立计数');
     assert.equal(text('ksb-output-tokens'), '1.4k');
-    assert.equal(text('ksb-speed-val'), '92tok/s');
+    assert.equal(text('ksb-speed-val'), '--', '子代理步骤不改变主代理的单步速度');
+
+    ws.message({
+      type: 'item.ended', session_id: SESSION_ID, agent_id: 'main', turn_id: 't1',
+      item: {
+        item_id: 'assistant-4', type: 'assistant_message', step_index: 3, status: 'ended',
+        debug: { timing: { stream_ms: 2_000, first_token_ms: 800 } }
+      }
+    });
+    ws.message({
+      type: 'turn.updated', session_id: SESSION_ID, agent_id: 'main', turn_id: 't1',
+      step: {
+        index: 3, outcome: 'completed',
+        usage: { input_other: 10, output: 300, input_cache_read: 0, input_cache_creation: 0 }
+      }
+    });
+    assert.equal(text('ksb-speed-val'), '150tok/s', '主代理新步骤按真实 stream_ms 恢复速度');
 
     ws.message({ type: 'ping' });
     assert.deepEqual(ws.sent.at(-1), { type: 'pong' });

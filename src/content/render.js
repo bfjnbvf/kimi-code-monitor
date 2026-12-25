@@ -11,7 +11,6 @@ import {
   boosterBalanceYuan,
   cacheReadPercentage,
   formatPercentage,
-  aggregateSpeed,
   formatTokenCount,
   getOwnKey,
   hasOwnKey,
@@ -73,8 +72,18 @@ export function initRender(nextHooks) {
 
 /* ---------- 数值与状态 ---------- */
 
+// 主代理最近一个完成的 step 样本：速度与默认右上角 TTFT 都来自这同一步
+function latestMainSample() {
+  for (let i = sessionSamples.length - 1; i >= 0; i -= 1) {
+    const sample = sessionSamples[i];
+    if ((sample?.agentId || 'main') === 'main') return sample;
+  }
+  return null;
+}
+
 function currentSpeed() {
-  return aggregateSpeed(sessionSamples);
+  const speed = latestMainSample()?.speed;
+  return Number.isFinite(speed) && speed > 0 ? speed : 0;
 }
 
 export function updateProgress(prefix, percentage) {
@@ -145,20 +154,25 @@ export function updateCacheDisplay() {
 
 export function updatePerfDisplay() {
   if (!panel.els) return;
+  const latest = latestMainSample();
   if (panel.els.speedVal) {
     const speed = currentSpeed();
+    const detail = latest
+      ? `${latest.output} tokens in ${fmtDuration(latest.outMs)}${latest.ttft > 0 ? `，TTFT ${fmtDuration(latest.ttft)}` : ''}`
+      : '';
     const hint = speed > 0
-      ? t('最近有效步骤的加权输出速度')
-      : sessionSamples.length
-        ? t('当前会话暂无可用于计算速度的耗时样本')
+      ? `${t('最近一步输出速度（同官方调试 TPS 口径）')}：${detail}`
+      : latest
+        ? t('最近一步暂无可用于计算速度的流式耗时（需 ≥50ms）')
         : t('等待有效耗时样本');
     panel.els.speedVal.textContent = speed > 0 ? `${speed}tok/s` : '--';
     panel.els.speedVal.title = hint;
     panel.els.speedVal.setAttribute('aria-label', `${panel.els.speedVal.textContent}，${hint}`);
   }
+  const stepTtft = latest?.ttft || 0;
   const speedUseTtft = (panel.widgetConfig.modules.speed?.durationFormat || 'ttft') !== 'total';
   if (panel.els.durationSub && panel.els.durationVal) {
-    const subValue = speedUseTtft ? metrics.lastTtft : metrics.lastDuration;
+    const subValue = speedUseTtft ? stepTtft : metrics.lastDuration;
     const subWord = speedUseTtft ? 'TTFT' : t('上轮');
     if (panel.els.durationWord && panel.els.durationWord.textContent !== subWord) {
       panel.els.durationWord.textContent = subWord;
@@ -170,22 +184,22 @@ export function updatePerfDisplay() {
       panel.els.durationSub.hidden = true;
     }
     const subHint = speedUseTtft
-      ? t('上轮首 Token 延迟（首个模型步骤的 TTFT），可在 ≡ 菜单切换为上轮总耗时')
+      ? t('最近一步首 Token 延迟（与速度同一步），可在 ≡ 菜单切换为上轮总耗时')
       : t('上轮总耗时（含 TTFT、生成与工具执行），可在 ≡ 菜单切换为 TTFT');
     panel.els.durationSub.title = subHint;
     panel.els.durationSub.setAttribute('aria-label', `${subWord} ${fmtDuration(subValue)}，${subHint}`);
   }
-  // 独立的「上轮耗时」模块（与速度右上角共用同一套口径选项，各自菜单可切）
+  // 独立的耗时模块：与速度右上角同一套菜单选项，TTFT 模式下同样显示最近一步的 TTFT
   const durationUseTtft = (panel.widgetConfig.modules.duration?.durationFormat || 'ttft') !== 'total';
   const durationHint = durationUseTtft
-    ? t('上轮首 Token 延迟（首个模型步骤的 TTFT）')
+    ? t('最近一步首 Token 延迟（与速度同一步）')
     : t('上轮总耗时（含 TTFT、生成与工具执行）');
   if (panel.els.durationLabel) {
-    const label = durationUseTtft ? t('上轮 TTFT') : t('上轮耗时');
+    const label = durationUseTtft ? t('最近 TTFT') : t('上轮耗时');
     if (panel.els.durationLabel.textContent !== label) panel.els.durationLabel.textContent = label;
   }
   if (panel.els.durationValue) {
-    const value = durationUseTtft ? metrics.lastTtft : metrics.lastDuration;
+    const value = durationUseTtft ? stepTtft : metrics.lastDuration;
     panel.els.durationValue.textContent = value > 0 ? fmtDuration(value) : '--';
     panel.els.durationValue.title = durationHint;
   }
@@ -269,7 +283,11 @@ const SPARK_DEFS = {
   input: { values: () => sessionSamples.map((s) => s.input), fmt: (v) => formatTokenCount(v), marks: () => sessionSamples.map((s) => s.turnEnd === true) },
   output: { values: () => sessionSamples.map((s) => s.output), fmt: (v) => formatTokenCount(v), marks: () => sessionSamples.map((s) => s.turnEnd === true) },
   cache: { values: () => sessionSamples.map((s) => s.cachePct), fmt: (v) => `${formatPercentage(v)}%`, marks: () => sessionSamples.map((s) => s.turnEnd === true) },
-  speed: { values: () => sessionSamples.map((s) => s.speed), fmt: (v) => `${v}tok/s`, marks: () => sessionSamples.map((s) => s.turnEnd === true) },
+  speed: {
+    values: () => sessionSamples.filter((s) => (s.agentId || 'main') === 'main').map((s) => s.speed),
+    fmt: (v) => `${v}tok/s`,
+    marks: () => sessionSamples.filter((s) => (s.agentId || 'main') === 'main').map((s) => s.turnEnd === true)
+  },
   duration: { values: () => turnDurations, fmt: (v) => fmtDuration(v) }
 };
 

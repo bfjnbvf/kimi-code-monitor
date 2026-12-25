@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  aggregateSpeed,
   boosterBalanceYuan,
   buildHeatmapData,
   cacheReadPercentage,
@@ -105,19 +104,14 @@ test('缓存分母为零时不生成百分比', () => {
   assert.equal(cacheReadPercentage(normalizeUsage({})), null);
 });
 
-test('速度忽略计时精度过低的样本，聚合速度用总输出除以总时长', () => {
+test('decodeSpeed：与官方调试 TPS 同口径（≥50ms 门槛，四舍五入取整）', () => {
   assert.equal(decodeSpeed(24, 1), null);
   assert.equal(decodeSpeed(57, 12), null);
+  assert.equal(decodeSpeed(60, 49), null);
+  assert.equal(decodeSpeed(60, 50), 1200);
   assert.equal(decodeSpeed(200, 4_000), 50);
-
-  // 聚合口径：单步离群（900 tok/s 级别）不会顶飞显示值
-  const samples = [
-    { output: 40, outMs: 1_000 },
-    { output: 900, outMs: 90 }, // 时长过短，被忽略
-    { output: 60, outMs: 1_000 }
-  ];
-  assert.equal(aggregateSpeed(samples), 50);
-  assert.equal(aggregateSpeed([{ output: 0, outMs: 1_000 }]), 0);
+  assert.equal(decodeSpeed(100, 300), 333);
+  assert.equal(decodeSpeed(0, 4_000), null);
 });
 
 test('钱包未启用时不展示接口中的伪余额', () => {

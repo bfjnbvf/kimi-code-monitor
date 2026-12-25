@@ -126,7 +126,7 @@ test('新协议实时步骤使用已结束项目的计时，并发现子代理',
 });
 
 
-test('正式模式缺少 debug 时按内容时间计算流式耗时，不计入工具执行时间', () => {
+test('协议 3 缺少 stream_ms 时不按项目时间戳或 server_decode_ms 估算流式耗时（对齐官方）', () => {
   const transcript = createProtocol3Transcript();
   const events = transcript.events({
     type: 'turns', session_id: 's1', agent_id: 'main',
@@ -143,7 +143,8 @@ test('正式模式缺少 debug 时按内容时间计算流式耗时，不计入�
         },
         {
           item_id: 'assistant-3', type: 'assistant_message', step_index: 1, status: 'ended',
-          created_at: '2026-01-01T00:00:02.000Z'
+          created_at: '2026-01-01T00:00:02.000Z',
+          debug: { timing: { first_token_ms: 800, server_decode_ms: 2_500 } }
         },
         {
           item_id: 'tool-3', type: 'tool_call', step_index: 1, status: 'ended',
@@ -152,5 +153,34 @@ test('正式模式缺少 debug 时按内容时间计算流式耗时，不计入�
       ]
     }]
   });
-  assert.equal(events[0].payload.llmTiming.llmStreamDurationMs, 2_000);
+  assert.equal(events[0].payload.llmTiming.llmStreamDurationMs, undefined);
+  assert.equal(events[0].payload.llmTiming.llmFirstTokenLatencyMs, 800);
+  assert.equal(events[0].payload.llmTiming.llmServerDecodeMs, 2_500);
+});
+
+test('协议 3 通过 item.updated 补发 set.debug 时回填计时，供随后的步骤完成事件使用', () => {
+  const transcript = createProtocol3Transcript();
+  const endedItems = transcript.events({
+    type: 'item.ended', session_id: 's1', agent_id: 'main', turn_id: 't9',
+    item: {
+      item_id: 'assistant-9', type: 'assistant_message', step_index: 3, status: 'ended',
+      created_at: '2026-01-01T00:00:00.000Z'
+    }
+  });
+  assert.deepEqual(endedItems, []);
+
+  const updatedItems = transcript.events({
+    type: 'item.updated', session_id: 's1', agent_id: 'main', turn_id: 't9', item_id: 'assistant-9',
+    set: { debug: { finish_reason: 'end_turn', timing: { stream_ms: 2_500, first_token_ms: 650 } } }
+  });
+  assert.deepEqual(updatedItems, [], 'item.updated 只更新缓存计时，不重复发步骤事件');
+
+  const stepEvents = transcript.events({
+    type: 'turn.updated', session_id: 's1', agent_id: 'main', turn_id: 't9',
+    step: { index: 3, outcome: 'completed', usage: protocol3Usage }
+  });
+  assert.equal(stepEvents.length, 1);
+  assert.equal(stepEvents[0].type, 'turn.step.completed');
+  assert.equal(stepEvents[0].payload.llmTiming.llmStreamDurationMs, 2_500);
+  assert.equal(stepEvents[0].payload.llmTiming.llmFirstTokenLatencyMs, 650);
 });

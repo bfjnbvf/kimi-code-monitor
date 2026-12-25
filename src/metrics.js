@@ -1,6 +1,6 @@
 'use strict';
 
-const MIN_SPEED_DURATION_MS = 100;
+const MIN_SPEED_DURATION_MS = 50;
 
 function toNonNegativeInteger(value) {
   const number = Number(value);
@@ -347,25 +347,6 @@ function decodeSpeed(outputTokens, durationMs) {
   return Math.round(output / (duration / 1_000));
 }
 
-// 面板速度大数字：最近若干步的聚合速度（总输出 ÷ 总流式时长）。
-// 单步时长过短的离群点（缓存秒回/高速模型）不会把显示值顶到不可能的高度
-function aggregateSpeed(samples, maxSamples = 10, minDurationMs = MIN_SPEED_DURATION_MS) {
-  let totalOut = 0;
-  let totalMs = 0;
-  let counted = 0;
-  for (let i = samples.length - 1; i >= 0 && counted < maxSamples; i -= 1) {
-    const sample = samples[i];
-    const ms = Number(sample?.outMs);
-    const output = Number(sample?.output);
-    if (Number.isFinite(ms) && ms >= minDurationMs && Number.isFinite(output) && output > 0) {
-      totalOut += output;
-      totalMs += ms;
-      counted += 1;
-    }
-  }
-  return totalMs > 0 ? Math.round(totalOut / (totalMs / 1_000)) : 0;
-}
-
 function boosterBalanceYuan(wallet) {
   if (!wallet || typeof wallet !== 'object') return null;
   // kap 桌面端形状（kap-server managedQuotaSchema.extraUsage）：单位是**分**。
@@ -580,7 +561,6 @@ export {
   buildHeatmapData,
   cacheReadPercentage,
   CHART_RANGES,
-  aggregateSpeed,
   decodeSpeed,
   defaultWidgetConfig,
   emptyUsageBucket,

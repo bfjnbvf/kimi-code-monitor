@@ -1356,6 +1356,7 @@ test('panel-app：无旧握手时接入新协议，历史不双算且实时步�
     assert.equal(subscription.session_id, 'session_v3-live');
     assert.ok(subscription.request_id);
     assert.deepEqual(subscription.agent_ids, ['main']);
+    assert.equal(subscription.debug_context, true, '协议 3 订阅应开启 debug_context 以获取实测计时');
     assert.equal(ws.sent.some((frame) => frame.type === 'client_hello'), false);
     ws.message({ type: 'response', request_id: subscription.request_id, code: 0 });
     ws.message({ type: 'agent', session_id: 'session_v3-live', agent_id: 'main', status: 'idle', model: 'k3' });
@@ -1392,7 +1393,7 @@ test('panel-app：无旧握手时接入新协议，历史不双算且实时步�
     ws.message({ type: 'turn.updated', session_id: 'session_v3-live', agent_id: 'main', turn_id: 't1', step: liveStep });
     assert.equal(text('ksb-input-tokens'), '600');
     assert.equal(text('ksb-output-tokens'), '300', '同一步骤只累计一次');
-    assert.equal(text('ksb-speed-val'), '100tok/s');
+    assert.equal(text('ksb-speed-val'), '--', '缺 stream_ms 时不按时间戳估算速度');
 
     ws.message({
       type: 'task', session_id: 'session_v3-live', agent_id: 'main', task_id: 'task-1',
@@ -1415,14 +1416,29 @@ test('panel-app：无旧握手时接入新协议，历史不双算且实时步�
     });
     assert.equal(text('ksb-input-tokens'), '610', '不同代理的同序号步骤独立计数');
     assert.equal(text('ksb-output-tokens'), '350');
-    assert.equal(text('ksb-speed-val'), '92tok/s');
+    assert.equal(text('ksb-speed-val'), '--', '子代理步骤不改变主代理的单步速度');
+
+    ws.message({
+      type: 'item.ended', session_id: 'session_v3-live', agent_id: 'main', turn_id: 't1',
+      item: {
+        item_id: 'assistant-4', type: 'assistant_message', step_index: 3, status: 'ended',
+        debug: { timing: { stream_ms: 3_000, first_token_ms: 1_100 } }
+      }
+    });
+    ws.message({
+      type: 'turn.updated', session_id: 'session_v3-live', agent_id: 'main', turn_id: 't1',
+      step: step(3, { usage: { input_other: 10, output: 600, input_cache_read: 0, input_cache_creation: 0 } })
+    });
+    assert.equal(text('ksb-speed-val'), '200tok/s', '真实 stream_ms 恢复单步速度');
+    assert.equal(text('ksb-duration-val'), '1.1s', '右上角 TTFT 与速度取同一步');
 
     ws.message({
       type: 'turn.ended', session_id: 'session_v3-live', agent_id: 'main',
       turn: { turn_id: 't1', status: 'ended', outcome: 'completed', duration_ms: 9_000, steps: [liveStep], items: [] }
     });
-    assert.equal(text('ksb-output-tokens'), '350', '轮次结束携带的重复步骤不双算');
-    assert.equal(text('ksb-duration-value'), '1.2s');
+    assert.equal(text('ksb-output-tokens'), '950', '轮次结束携带的重复步骤不双算');
+    assert.equal(text('ksb-speed-val'), '200tok/s');
+    assert.equal(text('ksb-duration-value'), '1.1s');
     ws.message({ type: 'ping' });
     assert.deepEqual(ws.sent.at(-1), { type: 'pong' });
     assert.equal(window.__kcmDebug.wsProtocol, 3);
@@ -1744,7 +1760,7 @@ test('panel-app：桌面宠物默认关闭，petConfig 控制启停与缩放', a
   }
 });
 
-test('panel-app：速度右上角与上轮耗时默认显示 TTFT，≡ 菜单可切上轮总耗时并持久化', async () => {
+test('panel-app：速度与右上角 TTFT 同一步（对齐官方调试），≡ 菜单可切上轮总耗时并持久化', async () => {
   const { window } = createPage();
   try {
     setVisibleConfig(window);
@@ -1763,16 +1779,18 @@ test('panel-app：速度右上角与上轮耗时默认显示 TTFT，≡ 菜单�
     } });
     push({ v: 1, type: 'event', event: {
       type: 'turn.step.completed',
-      payload: { turnId: 't1', stepId: 't1.2', usage, llmStreamDurationMs: 2000, llmFirstTokenLatencyMs: 900 }
+      payload: { turnId: 't1', stepId: 't1.2', usage: { ...usage, output: 400 }, llmStreamDurationMs: 2000, llmFirstTokenLatencyMs: 900 }
     } });
     push({ v: 1, type: 'event', event: { type: 'turn.ended', payload: { turnId: 't1', durationMs: 20000 } } });
     await tick(window, 1600);
 
+    assert.equal(text('ksb-speed-val'), '200tok/s', '速度取最近一个主代理步骤的单步 TPS');
     assert.equal(text('ksb-duration-word'), 'TTFT', '速度右上角默认标签为 TTFT');
-    assert.equal(text('ksb-duration-val'), '2.5s', '取本轮首个模型步的 TTFT');
+    assert.equal(text('ksb-duration-val'), '900ms', 'TTFT 与速度取自同一个 step');
+    assert.ok(window.document.getElementById('ksb-speed-val').title.includes('400 tokens in 2.0s'));
     assert.equal(window.document.getElementById('ksb-duration-sub').hidden, false);
-    assert.equal(text('ksb-duration-label'), '上轮 TTFT');
-    assert.equal(text('ksb-duration-value'), '2.5s');
+    assert.equal(text('ksb-duration-label'), '最近 TTFT');
+    assert.equal(text('ksb-duration-value'), '900ms');
 
     const widget = window.document.getElementById('ksb-widget');
     widget.querySelector('.ksb-module[data-module="speed"]')
@@ -1801,15 +1819,16 @@ test('panel-app：速度右上角与上轮耗时默认显示 TTFT，≡ 菜单�
     assert.ok(menu.querySelector('[data-kind="durationFormat"][data-value="total"].ksb-on'), '耗时模块菜单与速度菜单同步');
     menu.querySelector('[data-kind="durationFormat"][data-value="ttft"]')
       .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-    assert.equal(text('ksb-duration-val'), '2.5s');
-    assert.equal(text('ksb-duration-value'), '2.5s');
+    assert.equal(text('ksb-duration-val'), '900ms');
+    assert.equal(text('ksb-duration-value'), '900ms');
 
     push({ v: 1, type: 'event', event: {
       type: 'turn.step.completed',
       payload: { turnId: 't2', stepId: 't2.1', usage, llmStreamDurationMs: 2000 }
     } });
     push({ v: 1, type: 'event', event: { type: 'turn.ended', payload: { turnId: 't2', durationMs: 5000 } } });
-    assert.equal(text('ksb-duration-value'), '--', '该轮无 TTFT 数据时显示空缺');
+    assert.equal(text('ksb-speed-val'), '100tok/s', '新主代理步骤完成后速度实时刷新');
+    assert.equal(text('ksb-duration-value'), '--', '该步无 TTFT 数据时显示空缺');
     assert.equal(window.document.getElementById('ksb-duration-sub').hidden, true, '无 TTFT 样本时右上角不拿总耗时冒充');
   } finally {
     window.close();

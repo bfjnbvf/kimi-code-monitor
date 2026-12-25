@@ -311,7 +311,8 @@ export function startDirectMode() {
       type: 'subscribe',
       request_id: requestId,
       session_id: focusedSid,
-      agent_ids: protocol3Transcript.subscribedAgentIds()
+      agent_ids: protocol3Transcript.subscribedAgentIds(),
+      debug_context: true
     }));
   }
 

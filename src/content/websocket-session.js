@@ -137,7 +137,8 @@ export function createWebSocketSession(deps) {
       type: 'subscribe',
       request_id: requestId,
       session_id: sessionId,
-      agent_ids: protocol3Transcript.subscribedAgentIds()
+      agent_ids: protocol3Transcript.subscribedAgentIds(),
+      debug_context: true
     });
   }
 
@@ -585,7 +586,7 @@ export function createWebSocketSession(deps) {
           : turnSequence != null && turnSequence <= lastTurnSeq;
         const duration = toNumber(payload.durationMs ?? payload.duration_ms ?? payload.duration);
         if (!alreadyRecorded && duration > 0) {
-          recordTurnDuration(duration, payload.turnId || '');
+          recordTurnDuration(duration);
         }
         if (turnSequence != null) lastTurnSeq = Math.max(lastTurnSeq, turnSequence);
         if (!alreadyRecorded) {
