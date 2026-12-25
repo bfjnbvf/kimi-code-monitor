@@ -127,3 +127,26 @@ test('monthTotal plan replaces the CLI week label with month using the real resp
   assert.match(line, /月 .*50%/);
   assert.doesNotMatch(line, /周|7d/);
 });
+
+test('官方远端月套餐响应忽略顶层 usage 占位，不误产 0% 周额度', () => {
+  const body = {
+    usage: { limit: '100', remaining: '100', resetTime: '2026-12-24T09:45:43.212590Z' },
+    limits: [{ window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' }, detail: { limit: '100', remaining: '100', resetTime: '2026-12-24T06:45:43.212590Z' } }],
+    usages: {
+      limit_5h: { used_ratio: 0.0021, reset_time: '2026-12-24T06:45:43Z' },
+      limit_month_total: { used_ratio: 0.4924, reset_time: '2026-12-30T09:45:43Z' },
+      limit_month_code: { used_ratio: 0.4169, reset_time: '2026-12-30T09:45:43Z' }
+    }
+  };
+  const quota = normalizeQuota(body);
+  assert.equal(quota.period, 'month');
+  assert.equal(quota.week, null);
+  assert.ok(Math.abs(quota.month.percent - 49.24) < 1e-9);
+  const line = callHud('render', { model: 'Kimi', permissionMode: 'yolo' }, { quota }, 120, false, ['quota5h', 'quotaWeek']);
+  assert.match(line, /月 /);
+  assert.doesNotMatch(line, /周|7d/);
+  // 无月额度的旧式响应仍从顶层 usage 读取周额度
+  const legacy = normalizeQuota({ usage: { limit: '100', remaining: '20' } });
+  assert.equal(legacy.week.percent, 80);
+  assert.equal(legacy.period, 'week');
+});

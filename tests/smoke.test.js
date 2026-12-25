@@ -134,7 +134,7 @@ test('smoke：Web 新套餐自动隐藏周卡并显示月卡，老套餐恢复�
     assert.equal(weekModule.style.display, 'none');
     assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
-    assert.ok(window.document.querySelector('.ksb-module[data-module="quotaMonth"]').classList.contains('ksb-span-2'));
+    assert.ok(!window.document.querySelector('.ksb-module[data-module="quotaMonth"]').classList.contains('ksb-span-2'));
 
     currentResponse = weekResponse;
     for (const listener of listeners) listener({ type: 'auth.completed' }, {}, () => {});
@@ -189,9 +189,14 @@ test('smoke：远端真实 snake_case 响应驱动月卡，≡ 菜单无口径�
     assert.equal(menu.hidden, false, '≡ 菜单应打开');
     assert.equal(menu.querySelector('[data-kind="monthSource"]'), null, '菜单不应再含 Code/总额口径选项');
 
+    menu.querySelector('[data-kind="span"][data-value="2"]')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    assert.ok(widget.querySelector('.ksb-module[data-module="quotaMonth"]').classList.contains('ksb-span-2'), '手动选整宽后月卡变全宽');
+    widget.querySelector('.ksb-module[data-module="quotaMonth"] .ksb-module-badge')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
     menu.querySelector('[data-kind="span"][data-value="1"]')
       .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-    assert.ok(!widget.querySelector('.ksb-module[data-module="quotaMonth"]').classList.contains('ksb-span-2'), '选半宽后月卡不再整宽');
+    assert.ok(!widget.querySelector('.ksb-module[data-module="quotaMonth"]').classList.contains('ksb-span-2'), '切回半宽后月卡不再整宽');
 
     // 接口未返回月总额时显示默认空缺，即使返回了 monthCode 也不回退
     delete usages.limit_month_total;

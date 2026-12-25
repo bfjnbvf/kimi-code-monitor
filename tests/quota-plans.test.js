@@ -40,6 +40,14 @@ test('weeklyQuota 兼容 camelCase、snake_case 与旧式 usage，非法值返�
   assert.equal(weeklyQuota({}), null);
 });
 
+test('weeklyQuota 有月额度时不回退旧式 usage 占位，无月额度才兼容旧 usage', () => {
+  const reset_time = '2026-12-30T09:45:43Z';
+  const placeholder = { limit: '100', remaining: '100', resetTime: reset_time };
+  assert.equal(weeklyQuota({ monthTotal, usage: placeholder }), null);
+  assert.equal(weeklyQuota({ limit_month_total: { used_ratio: 0.4924, reset_time }, usage: placeholder }), null);
+  assert.deepEqual(weeklyQuota({ limit_7d: { used_ratio: 0.12, reset_time }, limit_month_total: { used_ratio: 0.5, reset_time } }), { usedRatio: 0.12, resetAt: reset_time });
+});
+
 test('monthlyTotalQuota 只取月总额（camelCase 或 snake_case），绝不回退到 monthCode', () => {
   const reset_time = '2026-12-30T09:45:43Z';
   const snake = {

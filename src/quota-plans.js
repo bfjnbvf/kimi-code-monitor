@@ -34,6 +34,7 @@ export function weeklyQuota(usages) {
     const entry = parseRatioEntry(raw);
     if (entry) return entry;
   }
+  if (monthlyQuota(usages)) return null;
   const legacy = usages?.usage;
   const percentage = quotaPercentage(legacy);
   if (percentage == null) return null;

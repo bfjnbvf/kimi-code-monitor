@@ -135,6 +135,35 @@ test('额度预警按原始百分比判断，不因四舍五入提前触发', as
   assert.equal(app.notifications[1].id, 'quota-week-95');
 });
 
+test('月套餐顶层 usage 占位不触发周预警也不写 0% 周快照，周预警优先认 limit_7d', async () => {
+  const app = await loadBackground();
+  const accountId = 'acc-month-only-test';
+  const monthBody = {
+    usage: { limit: '100', remaining: '100', resetTime: '2026-12-24T09:45:43.212590Z' },
+    limits: [{ window: { duration: 300 }, detail: { limit: '100', used: '6', remaining: '94', resetTime: '2026-12-24T06:45:43Z' } }],
+    usages: {
+      limit_5h: { used_ratio: 0.06, reset_time: '2026-12-24T06:45:43Z' },
+      limit_month_total: { used_ratio: 0.4924, reset_time: '2026-12-30T09:45:43Z' }
+    }
+  };
+  await app.run(`evaluateQuotaAlerts(${JSON.stringify(monthBody)}, ${JSON.stringify(accountId)})`);
+  await app.run(`recordQuotaSnapshot(${JSON.stringify(monthBody)}, ${JSON.stringify(accountId)})`);
+  assert.equal(app.notifications.filter((n) => n.id.startsWith('quota-week-')).length, 0);
+  const todayKey = KimiMetrics.usageDayKey(new Date());
+  assert.equal(app.local.quotaSnapshots[accountId][todayKey].week, null);
+  assert.equal(app.local.quotaSnapshots[accountId][todayKey]['5h'], 6);
+
+  const bothBody = {
+    usage: { limit: '100', remaining: '100', resetTime: '2026-12-24T09:45:43.212590Z' },
+    usages: {
+      limit_7d: { used_ratio: 0.91, reset_time: '2026-12-30T09:45:43Z' },
+      limit_month_total: { used_ratio: 0.4924, reset_time: '2026-12-30T09:45:43Z' }
+    }
+  };
+  await app.run(`evaluateQuotaAlerts(${JSON.stringify(bothBody)}, ${JSON.stringify(accountId)})`);
+  assert.deepEqual(app.notifications.filter((n) => n.id.startsWith('quota-week-')).map((n) => n.id), ['quota-week-80']);
+});
+
 test('过期 token 刷新失败时 auth.status 不再误报已授权', async () => {
   const app = await loadBackground({
     local: {

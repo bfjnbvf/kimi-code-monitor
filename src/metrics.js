@@ -412,20 +412,22 @@ const BALL_LINKS = ['none', 'console', 'subscription'];
 const DATA_LINKS = ['none', 'console', 'subscription'];
 // 额度重置时间：countdown 倒计时（3d5h）/ absolute 具体时间（08-05 15:00）
 const QUOTA_RESET_FORMATS = ['countdown', 'absolute'];
+// 上轮耗时口径：ttft 首 token 延迟（默认）/ total 上轮总耗时
+const DURATION_FORMATS = ['ttft', 'total'];
 
 function defaultWidgetConfig() {
   return {
-    version: 4,
+    version: 5,
     modules: {
       header: { show: 'hidden', span: 2, stat: 'balance', dataLink: 'subscription' },
       input: { show: 'full', span: 1 },
       cache: { show: 'full', span: 1 },
       output: { show: 'full', span: 1 },
-      speed: { show: 'full', span: 1 },
-      duration: { show: 'hidden', span: 1 },
+      speed: { show: 'full', span: 1, durationFormat: 'ttft' },
+      duration: { show: 'hidden', span: 1, durationFormat: 'ttft' },
       quota5h: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
       quotaWeek: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
-      quotaMonth: { show: 'mini', span: 2, pace: true, resetFormat: 'countdown' },
+      quotaMonth: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
       usageChart: { show: 'full', span: 2, chartRange: 'week' },
       pet: { show: 'mini', span: 2, stat: 'daily', sidebarTidy: true, ballLink: 'none', cacheHint: false },
       agents: { show: 'hidden', span: 2, hiddenAgents: [] },
@@ -457,8 +459,9 @@ function normalizeWidgetConfig(raw) {
   if ((!Number.isFinite(Number(source.version)) || Number(source.version) < 3) && rawModules.pet) {
     rawModules.pet = { ...rawModules.pet, span: 2 };
   }
-  // v3 → v4：一次性在固定区末尾补全宽月卡，忽略历史残留的旧 quotaMonth 开关
-  const preMonthConfig = !Number.isFinite(Number(source.version)) || Number(source.version) < 4;
+  // v4 引入月卡（v4 时代默认全宽沉底，v5 起默认半宽紧随 5h）；preMonthConfig 处理 v4 之前的旧配置
+  const rawVersion = Number(source.version);
+  const preMonthConfig = !Number.isFinite(rawVersion) || rawVersion < 4;
 
   const modules = {};
   for (const id of WIDGET_MODULE_IDS) {
@@ -500,6 +503,11 @@ function normalizeWidgetConfig(raw) {
       normalized.ballLink = BALL_LINKS.includes(entry.ballLink) ? entry.ballLink : fallback.ballLink;
       normalized.cacheHint = typeof entry.cacheHint === 'boolean' ? entry.cacheHint : fallback.cacheHint;
     }
+    if (id === 'speed' || id === 'duration') {
+      normalized.durationFormat = DURATION_FORMATS.includes(entry.durationFormat)
+        ? entry.durationFormat
+        : fallback.durationFormat;
+    }
     if (id.startsWith('quota')) {
       normalized.pace = typeof entry.pace === 'boolean' ? entry.pace : fallback.pace;
       normalized.resetFormat = QUOTA_RESET_FORMATS.includes(entry.resetFormat)
@@ -537,8 +545,16 @@ function normalizeWidgetConfig(raw) {
   const orderMini = reconcile(source.orderMini, 'mini', defaults.orderMini)
     .filter((id) => !preMonthConfig || id !== 'quotaMonth');
   if (preMonthConfig) orderMini.push('quotaMonth');
+  // v4 → v5：仍处默认底部全宽槽位的月卡改为半宽（自动补到 5h 右侧），不挪动 orderMini；
+  // 已手动改半宽或移离末尾槽位的用户布局保持原样，version 升到 5 保证只迁一次。
+  if (Number.isFinite(rawVersion) && rawVersion >= 4 && rawVersion < 5
+      && modules.quotaMonth.show === 'mini'
+      && modules.quotaMonth.span === 2
+      && orderMini.at(-1) === 'quotaMonth') {
+    modules.quotaMonth = { ...modules.quotaMonth, span: 1 };
+  }
   return {
-    version: 4,
+    version: 5,
     modules,
     orderFull: reconcile(source.orderFull, 'full', defaults.orderFull),
     orderMini,

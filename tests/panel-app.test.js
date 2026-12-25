@@ -18,7 +18,7 @@ const PAGE_HTML = '<!DOCTYPE html><html><head></head><body></body></html>';
 // 全模块可见的布局配置：默认布局把子代理/耗时/图表收在隐藏区，
 // 需要断言这些模块的用例先把它写进 localStorage
 const VISIBLE_CONFIG = {
-  version: 4,
+  version: 5,
   modules: {
     header: { show: 'full', span: 2, stat: 'balance', balanceLink: 'subscription' },
     input: { show: 'full', span: 1 }, cache: { show: 'full', span: 1 },
@@ -26,7 +26,7 @@ const VISIBLE_CONFIG = {
     duration: { show: 'full', span: 1 },
     quota5h: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
     quotaWeek: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
-    quotaMonth: { show: 'mini', span: 2, pace: true, resetFormat: 'countdown' },
+    quotaMonth: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
     usageChart: { show: 'full', span: 2, chartRange: 'week' },
     pet: { show: 'mini', span: 2, stat: 'daily', sidebarTidy: true, ballLink: 'none' },
     agents: { show: 'full', span: 2, hiddenAgents: [] },
@@ -60,9 +60,12 @@ function zeroSnapshot(busy = false) {
   };
 }
 
-function injectScript(window, file) {
+function injectScript(window, file, { allowSyntheticGestures = false } = {}) {
   const script = window.document.createElement('script');
-  script.textContent = fs.readFileSync(path.join(ROOT, file), 'utf8');
+  const source = fs.readFileSync(path.join(ROOT, file), 'utf8');
+  script.textContent = allowSyntheticGestures
+    ? source.replace(/event\w*\?\.isTrusted === true/g, 'true').replace(/event\w*\?\.isTrusted !== true/g, 'false')
+    : source;
   window.document.body.appendChild(script);
 }
 
@@ -111,6 +114,13 @@ test('panel-app：挂载出与侧栏一致的 #ksb-widget，默认布局分区�
         `模块 ${id} 默认应在隐藏区`
       );
     }
+    const monthDefault = widget.querySelector('.ksb-module[data-module="quotaMonth"]');
+    assert.ok(!monthDefault.classList.contains('ksb-span-2'), '默认月卡为半宽');
+    window.__kcm.push({ v: 1, type: 'quota', quota: { monthTotal: { usedRatio: 0.5 } } });
+    const miniVisibleOrder = [...widget.querySelectorAll('.ksb-region-mini .ksb-module')]
+      .filter((el) => el.style.display !== 'none')
+      .map((el) => el.dataset.module);
+    assert.deepEqual(miniVisibleOrder, ['pet', 'quota5h', 'quotaMonth'], '无周卡时 5h 与本月紧相邻');
     assert.ok(window.document.getElementById('ksb-pet-canvas'), '宠物 canvas 应存在');
   } finally {
     window.close();
@@ -206,7 +216,7 @@ test('panel-app：桥接消息驱动额度 / 统计 / 会话事件渲染', async
     push({ v: 1, type: 'event', sessionId: 'test-session', event: { type: 'turn.started', payload: {} } });
     push({ v: 1, type: 'event', event: {
       type: 'turn.step.completed',
-      payload: { usage: { inputOther: 12000, inputCacheRead: 32000, inputCacheCreation: 0, output: 800 }, llmStreamDurationMs: 4000 }
+      payload: { usage: { inputOther: 12000, inputCacheRead: 32000, inputCacheCreation: 0, output: 800 }, llmStreamDurationMs: 4000, llmFirstTokenLatencyMs: 1600 }
     }});
     assert.equal(
       window.document.getElementById('ksb-input-tokens').textContent,
@@ -240,9 +250,12 @@ test('panel-app：桥接消息驱动额度 / 统计 / 会话事件渲染', async
     );
     assert.equal(
       window.document.getElementById('ksb-duration-value').textContent,
-      '12.8s',
-      '上轮耗时应记录'
+      '1.6s',
+      '默认口径下上轮耗时模块应显示上轮 TTFT'
     );
+    assert.equal(window.document.getElementById('ksb-duration-word').textContent, 'TTFT');
+    assert.equal(window.document.getElementById('ksb-duration-val').textContent, '1.6s');
+    assert.equal(window.document.getElementById('ksb-duration-sub').hidden, false);
   } finally {
     window.close();
   }
@@ -334,25 +347,25 @@ test('panel-app：切走再切回，同页缓存把数值与耗时接回来（�
     const push = (msg) => window.__kcm.push(msg);
     const text = (id) => window.document.getElementById(id).textContent;
 
-    // 会话 A 干了活：一个 step（12k 非缓存 + 32k 缓存读）+ 一轮结束（12.8s）
+    // 会话 A 干了活：一个 step（12k 非缓存 + 32k 缓存读，TTFT 1.5s）+ 一轮结束（12.8s）
     push({ v: 1, type: 'event', sessionId: 'session_a', event: { type: 'turn.started', payload: {} } });
     push({ v: 1, type: 'event', event: {
       type: 'turn.step.completed',
-      payload: { usage: { inputOther: 12000, inputCacheRead: 32000, inputCacheCreation: 0, output: 800 }, llmStreamDurationMs: 4000 }
+      payload: { usage: { inputOther: 12000, inputCacheRead: 32000, inputCacheCreation: 0, output: 800 }, llmStreamDurationMs: 4000, llmFirstTokenLatencyMs: 1500 }
     }});
     push({ v: 1, type: 'event', event: { type: 'turn.ended', payload: { durationMs: 12800 } } });
     assert.equal(text('ksb-input-tokens'), '44k');
-    assert.equal(text('ksb-duration-value'), '12.8s');
+    assert.equal(text('ksb-duration-value'), '1.5s');
 
     // 切到会话 B：B 没在客户端里打开过，快照又是 kap 现在的全零形状 → 归零
     push({ v: 1, type: 'session', sid: 'session_b', snapshot: zeroSnapshot() });
     assert.equal(text('ksb-input-tokens'), '0', '切到空会话应清零');
     assert.equal(text('ksb-duration-value'), '--');
 
-    // 切回会话 A：数值、折线样本、上轮耗时立刻回来——全零快照不许覆盖缓存
+    // 切回会话 A：数值、折线样本、上轮 TTFT 立刻回来——全零快照不许覆盖缓存
     push({ v: 1, type: 'session', sid: 'session_a', snapshot: zeroSnapshot() });
     assert.equal(text('ksb-input-tokens'), '44k', '切回应由同页缓存恢复');
-    assert.equal(text('ksb-duration-value'), '12.8s', '上轮耗时应一起回来');
+    assert.equal(text('ksb-duration-value'), '1.5s', '上轮 TTFT 应一起回来');
   } finally {
     window.close();
   }
@@ -1354,7 +1367,7 @@ test('panel-app：无旧握手时接入新协议，历史不双算且实时步�
         steps: [step(1)],
         items: [{
           item_id: 'assistant-1', type: 'assistant_message', step_index: 1, status: 'ended',
-          text: '历史正文不进入面板事件', debug: { timing: { stream_ms: 2_000 } }
+          text: '历史正文不进入面板事件', debug: { timing: { stream_ms: 2_000, first_token_ms: 1_200 } }
         }]
       }]
     });
@@ -1362,7 +1375,7 @@ test('panel-app：无旧握手时接入新协议，历史不双算且实时步�
     assert.equal(text('ksb-input-tokens'), '0', '历史快照不重复累计输入');
     assert.equal(text('ksb-output-tokens'), '0', '历史快照不重复累计输出');
     assert.equal(text('ksb-speed-val'), '100tok/s', '历史计时恢复速度');
-    assert.equal(text('ksb-duration-value'), '8.0s', '历史轮次恢复耗时');
+    assert.equal(text('ksb-duration-value'), '1.2s', '历史轮次默认恢复 TTFT');
 
     ws.message({
       type: 'item.ended', session_id: 'session_v3-live', agent_id: 'main', turn_id: 't1',
@@ -1409,7 +1422,7 @@ test('panel-app：无旧握手时接入新协议，历史不双算且实时步�
       turn: { turn_id: 't1', status: 'ended', outcome: 'completed', duration_ms: 9_000, steps: [liveStep], items: [] }
     });
     assert.equal(text('ksb-output-tokens'), '350', '轮次结束携带的重复步骤不双算');
-    assert.equal(text('ksb-duration-value'), '9.0s');
+    assert.equal(text('ksb-duration-value'), '1.2s');
     ws.message({ type: 'ping' });
     assert.deepEqual(ws.sent.at(-1), { type: 'pong' });
     assert.equal(window.__kcmDebug.wsProtocol, 3);
@@ -1549,7 +1562,110 @@ test('panel-app：周月并存时本周卡与本月卡同时显示，兼容 came
   }
 });
 
-test('panel-app：预置 v3 老配置升级后原布局不动，底部多出全宽月卡且忽略历史隐藏残留', async () => {
+test('panel-app：钱包快照推送只更新余额，不清月卡也不误刷周卡显隐', async () => {
+  const { window } = createPage();
+  try {
+    setVisibleConfig(window);
+    const ready = new Promise((resolve) => window.addEventListener('kcm:panel-ready', resolve));
+    injectScript(window, 'dist/panel-app.js');
+    await ready;
+    await tick(window);
+    const push = (msg) => window.__kcm.push(msg);
+    const resetAt = new Date(Date.now() + 20 * 86400e3).toISOString();
+    const weekModule = () => window.document.querySelector('.ksb-module[data-module="quotaWeek"]');
+    const walletMsg = (amount) => ({
+      v: 1, type: 'quota', quota: { wallet: { status: 'STATUS_ACTIVE', balance: { amountLeft: amount } } },
+      walletFetchedAt: new Date(Date.now() + 60_000).toISOString()
+    });
+
+    push({ v: 1, type: 'quota', quota: {
+      limit5h: { usedRatio: 0.01, resetAt },
+      monthTotal: { usedRatio: 0.4988, resetAt }
+    } });
+    assert.equal(weekModule().style.display, 'none');
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
+
+    push(walletMsg('99900000000'));
+    assert.equal(weekModule().style.display, 'none');
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
+    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), '0');
+
+    push({ v: 1, type: 'quota', quota: {
+      limit5h: { usedRatio: 0.06, resetAt },
+      limit7d: { usedRatio: 0.392, resetAt },
+      monthTotal: { usedRatio: 0.6164, resetAt }
+    } });
+    assert.equal(weekModule().style.display, '');
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '61%');
+
+    push(walletMsg('88800000000'));
+    assert.equal(weekModule().style.display, '');
+    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '39%');
+    assert.equal(window.document.getElementById('ksb-month-pct').textContent, '61%');
+    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), '1');
+  } finally {
+    window.close();
+  }
+});
+
+test('panel-app：v4 默认底部全宽月卡加载时迁半宽并落盘 version 5，自定义槽位不动', async () => {
+  const runWithConfig = async (storedConfig) => {
+    const { window } = createPage();
+    window.localStorage.setItem('kimi-statusbar.config', JSON.stringify(storedConfig));
+    const ready = new Promise((resolve) => window.addEventListener('kcm:panel-ready', resolve));
+    injectScript(window, 'dist/panel-app.js');
+    await ready;
+    await tick(window, 10);
+    window.__kcm.push({ v: 1, type: 'quota', quota: { monthTotal: { usedRatio: 0.5 } } });
+    const widget = window.document.getElementById('ksb-widget');
+    const monthModule = widget.querySelector('.ksb-module[data-module="quotaMonth"]');
+    const result = {
+      monthSpan2: monthModule.classList.contains('ksb-span-2'),
+      stored: JSON.parse(window.localStorage.getItem('kimi-statusbar.config')),
+      visibleMini: [...widget.querySelectorAll('.ksb-region-mini .ksb-module')]
+        .filter((el) => el.style.display !== 'none')
+        .map((el) => el.dataset.module)
+    };
+    window.close();
+    return result;
+  };
+
+  // 默认底部全宽槽位 → 迁半宽、落到 5h 后并立即持久化 version: 5
+  const migrated = await runWithConfig({
+    version: 4,
+    modules: {
+      quotaMonth: { show: 'mini', span: 2, pace: false, resetFormat: 'absolute' }
+    },
+    orderMini: ['pet', 'quota5h', 'quotaWeek', 'quotaMonth']
+  });
+  assert.equal(migrated.monthSpan2, false);
+  assert.deepEqual(migrated.visibleMini, ['pet', 'quota5h', 'quotaMonth']);
+  assert.equal(migrated.stored.version, 5);
+  assert.equal(migrated.stored.modules.quotaMonth.span, 1);
+  assert.equal(migrated.stored.modules.quotaMonth.pace, false, '用户原有匀速开关偏好保留');
+  assert.equal(migrated.stored.modules.quotaMonth.resetFormat, 'absolute');
+
+  // 已把全宽月卡拖到非末尾槽位 → 宽度与顺序不动，但仍标记为 version: 5
+  const custom = await runWithConfig({
+    version: 4,
+    modules: { quotaMonth: { show: 'mini', span: 2 } },
+    orderMini: ['pet', 'quotaMonth', 'quota5h', 'quotaWeek']
+  });
+  assert.equal(custom.monthSpan2, true);
+  assert.deepEqual(custom.stored.orderMini, ['pet', 'quotaMonth', 'quota5h', 'quotaWeek']);
+  assert.equal(custom.stored.version, 5);
+  assert.equal(custom.stored.modules.quotaMonth.span, 2);
+
+  // v5 下用户手动改回的全宽 → 不被回改
+  const manualFull = await runWithConfig({
+    ...migrated.stored,
+    modules: { ...migrated.stored.modules, quotaMonth: { ...migrated.stored.modules.quotaMonth, span: 2 } }
+  });
+  assert.equal(manualFull.monthSpan2, true);
+  assert.equal(manualFull.stored.modules.quotaMonth.span, 2);
+});
+
+test('panel-app：预置 v3 老配置升级后原布局不动，底部补半宽月卡且忽略历史隐藏残留', async () => {
   const { window } = createPage();
   try {
     window.localStorage.setItem('kimi-statusbar.config', JSON.stringify({
@@ -1576,7 +1692,7 @@ test('panel-app：预置 v3 老配置升级后原布局不动，底部多出全�
     assert.deepEqual(idsIn('.ksb-region-mini .ksb-module'), ['pet', 'input', 'quotaWeek', 'quotaMonth']);
     assert.equal(widget.querySelector('.ksb-module[data-module="quota5h"]'), null);
     const monthModule = widget.querySelector('.ksb-module[data-module="quotaMonth"]');
-    assert.ok(monthModule.classList.contains('ksb-span-2'));
+    assert.ok(!monthModule.classList.contains('ksb-span-2'));
 
     window.__kcm.push({ v: 1, type: 'quota', quota: {
       monthTotal: { usedRatio: 0.5, resetAt: new Date(Date.now() + 86400e3).toISOString() }
@@ -1623,6 +1739,78 @@ test('panel-app：桌面宠物默认关闭，petConfig 控制启停与缩放', a
 
     window.__kcm.push({ v: 1, type: 'petConfig', config: { enabled: false, activeId: 'pet-demo', scale: 150, revision: 2 } });
     assert.ok(!window.document.querySelector('.codex-roam-pet'), '关闭应立即移除宠物并保留素材');
+  } finally {
+    window.close();
+  }
+});
+
+test('panel-app：速度右上角与上轮耗时默认显示 TTFT，≡ 菜单可切上轮总耗时并持久化', async () => {
+  const { window } = createPage();
+  try {
+    setVisibleConfig(window);
+    const ready = new Promise((resolve) => window.addEventListener('kcm:panel-ready', resolve));
+    injectScript(window, 'dist/panel-app.js', { allowSyntheticGestures: true });
+    await ready;
+    await tick(window, 20);
+    const push = (msg) => window.__kcm.push(msg);
+    const text = (id) => window.document.getElementById(id).textContent;
+    const usage = { inputOther: 100, inputCacheRead: 0, inputCacheCreation: 0, output: 200 };
+
+    push({ v: 1, type: 'event', sessionId: 'ttft-menu-session', event: { type: 'turn.started', payload: { turnId: 't1' } } });
+    push({ v: 1, type: 'event', event: {
+      type: 'turn.step.completed',
+      payload: { turnId: 't1', stepId: 't1.1', usage, llmStreamDurationMs: 2000, llmFirstTokenLatencyMs: 2500 }
+    } });
+    push({ v: 1, type: 'event', event: {
+      type: 'turn.step.completed',
+      payload: { turnId: 't1', stepId: 't1.2', usage, llmStreamDurationMs: 2000, llmFirstTokenLatencyMs: 900 }
+    } });
+    push({ v: 1, type: 'event', event: { type: 'turn.ended', payload: { turnId: 't1', durationMs: 20000 } } });
+    await tick(window, 1600);
+
+    assert.equal(text('ksb-duration-word'), 'TTFT', '速度右上角默认标签为 TTFT');
+    assert.equal(text('ksb-duration-val'), '2.5s', '取本轮首个模型步的 TTFT');
+    assert.equal(window.document.getElementById('ksb-duration-sub').hidden, false);
+    assert.equal(text('ksb-duration-label'), '上轮 TTFT');
+    assert.equal(text('ksb-duration-value'), '2.5s');
+
+    const widget = window.document.getElementById('ksb-widget');
+    widget.querySelector('.ksb-module[data-module="speed"]')
+      .dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 5, clientY: 5 }));
+    await tick(window, 560);
+    widget.querySelector('.ksb-module[data-module="speed"] .ksb-module-badge')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+    const menu = window.document.getElementById('ksb-edit-menu');
+    assert.equal(menu.hidden, false, '速度模块 ≡ 菜单应打开');
+    assert.ok(menu.querySelector('[data-kind="durationFormat"][data-value="ttft"].ksb-on'), '默认选中 TTFT');
+    assert.ok(menu.querySelector('[data-kind="durationFormat"][data-value="total"]'), '菜单含上轮总耗时选项');
+
+    menu.querySelector('[data-kind="durationFormat"][data-value="total"]')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    assert.equal(text('ksb-duration-word'), '上轮');
+    assert.equal(text('ksb-duration-val'), '20.0s');
+    assert.equal(text('ksb-duration-label'), '上轮耗时');
+    assert.equal(text('ksb-duration-value'), '20.0s');
+    const stored = JSON.parse(window.localStorage.getItem('kimi-statusbar.config'));
+    assert.equal(stored.modules.speed.durationFormat, 'total');
+    assert.equal(stored.modules.duration.durationFormat, 'total');
+
+    widget.querySelector('.ksb-module[data-module="duration"] .ksb-module-badge')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    assert.ok(menu.querySelector('[data-kind="durationFormat"][data-value="total"].ksb-on'), '耗时模块菜单与速度菜单同步');
+    menu.querySelector('[data-kind="durationFormat"][data-value="ttft"]')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    assert.equal(text('ksb-duration-val'), '2.5s');
+    assert.equal(text('ksb-duration-value'), '2.5s');
+
+    push({ v: 1, type: 'event', event: {
+      type: 'turn.step.completed',
+      payload: { turnId: 't2', stepId: 't2.1', usage, llmStreamDurationMs: 2000 }
+    } });
+    push({ v: 1, type: 'event', event: { type: 'turn.ended', payload: { turnId: 't2', durationMs: 5000 } } });
+    assert.equal(text('ksb-duration-value'), '--', '该轮无 TTFT 数据时显示空缺');
+    assert.equal(window.document.getElementById('ksb-duration-sub').hidden, true, '无 TTFT 样本时右上角不拿总耗时冒充');
   } finally {
     window.close();
   }

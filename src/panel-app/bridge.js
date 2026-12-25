@@ -252,7 +252,9 @@ function handleEvent(message) {
       if (hasSeq) lastUsageSeq = Math.max(lastUsageSeq, seq);
     } else if (message.type === 'turn.ended' || message.type === 'turn.completed') {
       const replayDuration = Number(payload.durationMs ?? payload.duration_ms ?? payload.duration);
-      if (Number.isFinite(replayDuration) && replayDuration > 0) recordTurnDuration(replayDuration);
+      if (Number.isFinite(replayDuration) && replayDuration > 0) {
+        recordTurnDuration(replayDuration, payload.turnId || '');
+      }
     }
     renderAll();
     return;
@@ -316,7 +318,7 @@ function handleEvent(message) {
     case 'turn.ended':
     case 'turn.completed': {
       const duration = Number(payload.durationMs ?? payload.duration_ms ?? payload.duration);
-      if (Number.isFinite(duration) && duration > 0) recordTurnDuration(duration);
+      if (Number.isFinite(duration) && duration > 0) recordTurnDuration(duration, payload.turnId || '');
       clearToolStatus();
       setAgentStatus('idle');
       // 折线图：本轮最后一个 step 样本加常驻大节点，区分轮内调用与整轮结束
@@ -346,22 +348,30 @@ function handleEvent(message) {
 // 活余额到达的时间戳：kap 的 extraUsage 随额度消息每 60s 推送，到达后即以其为准
 let liveBalanceAt = 0;
 
+const QUOTA_USAGE_KEYS = [
+  'limit5h', 'limit_5h', '5h', 'limit7d', 'limit_7d', 'limitWeek', 'week', 'usage',
+  'monthTotal', 'limit_month_total', 'monthCode', 'limit_month_code'
+];
+
 function handleQuota(msg) {
   const quota = msg.quota || {};
-  const fiveHour = quota.limit5h || quota['5h'];
-  if (fiveHour) {
-    const ratio = Number(fiveHour.usedRatio);
-    if (Number.isFinite(ratio)) updateProgress('5h', ratio * 100);
-    updateResetText('5h', parseResetTime(fiveHour.resetAt));
+  // loader 的 wallet.js 快照只带 quota.wallet：不动额度窗口与周卡显隐，避免周期清成 --。
+  if (QUOTA_USAGE_KEYS.some((key) => key in quota)) {
+    const fiveHour = quota.limit5h || quota.limit_5h || quota['5h'];
+    if (fiveHour) {
+      const ratio = Number(fiveHour.usedRatio ?? fiveHour.used_ratio);
+      if (Number.isFinite(ratio)) updateProgress('5h', ratio * 100);
+      updateResetText('5h', parseResetTime(fiveHour.resetAt ?? fiveHour.reset_time));
+    }
+    const week = weeklyQuota(quota);
+    setWeeklyQuotaAvailable(Boolean(week));
+    if (week) {
+      updateProgress('week', week.usedRatio * 100);
+      updateResetText('week', parseResetTime(week.resetAt));
+    }
+    panel.lastMonthQuota = monthlyTotalQuota(quota);
+    renderMonthlyQuota();
   }
-  const week = weeklyQuota(quota);
-  setWeeklyQuotaAvailable(Boolean(week));
-  if (week) {
-    updateProgress('week', week.usedRatio * 100);
-    updateResetText('week', parseResetTime(week.resetAt));
-  }
-  panel.lastMonthQuota = monthlyTotalQuota(quota);
-  renderMonthlyQuota();
   /* 余额双源（两边形状不同，boosterBalanceYuan 都认）：
    * - msg.extraUsage **为真值对象** = kap 给了活余额（balanceCents，单位分）；
    * - quota.wallet = wallet.js 快照（web API 形状，安装时 / 技能「刷新余额」写入）。
@@ -493,6 +503,7 @@ function cachePanelState(sid) {
     cacheReadTokens: metrics.cacheReadTokens,
     cacheCreationTokens: metrics.cacheCreationTokens,
     lastDuration: metrics.lastDuration,
+    lastTtft: metrics.lastTtft,
     agentStatus: metrics.agentStatus,
     petStatusSince: getPetStatusSince(),
     sessionSamples: sessionSamples.slice(),
@@ -526,6 +537,7 @@ function restorePanelState(sid) {
   metrics.cacheReadTokens = cached.cacheReadTokens;
   metrics.cacheCreationTokens = cached.cacheCreationTokens;
   metrics.lastDuration = cached.lastDuration;
+  metrics.lastTtft = cached.lastTtft || 0;
   metrics.agentStatus = cached.agentStatus;
   // 复制再挂到 live 数组：后续 push/shift 不能回写缓存条目
   sessionSamples.length = 0;

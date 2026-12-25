@@ -4,6 +4,7 @@
  */
 
 import * as KimiMetrics from '../metrics.js';
+import { weeklyQuota } from '../quota-plans.js';
 import { updateStorage, failure, fetchWithTimeout } from './store.js';
 import {
   readAccountStore,
@@ -83,7 +84,16 @@ function extractQuotaPercentages(data) {
   const percentageOf = (detail) => KimiMetrics.quotaPercentage(detail);
   // duration 宽容解析为数字，API 返回字符串时不至于静默失效（与面板侧 toNumber 一致）
   const fiveHour = (data?.limits || []).find((entry) => Number(entry?.window?.duration) === 300);
-  return { '5h': percentageOf(fiveHour?.detail), week: percentageOf(data?.usage) };
+  // 月套餐顶层 usage 是恒 0% 的遗留占位；有周窗口才记周比例，月套餐记 null。
+  const usages = data?.usages || data?.data?.quota?.usages || data?.quota?.usages || null;
+  const weekEntry = usages ? weeklyQuota(usages) : null;
+  const hasMonthQuota = Boolean(usages && (
+    usages.monthTotal || usages.limit_month_total || usages.monthCode || usages.limit_month_code
+  ));
+  const week = weekEntry
+    ? weekEntry.usedRatio * 100
+    : hasMonthQuota ? null : percentageOf(data?.usage);
+  return { '5h': percentageOf(fiveHour?.detail), week };
 }
 
 function notifyQuotaThreshold(key, level, pct) {

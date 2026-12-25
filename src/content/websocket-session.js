@@ -585,7 +585,7 @@ export function createWebSocketSession(deps) {
           : turnSequence != null && turnSequence <= lastTurnSeq;
         const duration = toNumber(payload.durationMs ?? payload.duration_ms ?? payload.duration);
         if (!alreadyRecorded && duration > 0) {
-          recordTurnDuration(duration);
+          recordTurnDuration(duration, payload.turnId || '');
         }
         if (turnSequence != null) lastTurnSeq = Math.max(lastTurnSeq, turnSequence);
         if (!alreadyRecorded) {

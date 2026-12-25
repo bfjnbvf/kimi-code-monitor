@@ -16,6 +16,7 @@ import {
   renderChart,
   renderPetStats,
   dataLinkOptions,
+  durationFormatOptions,
   statMenuOptions,
   updateBalance,
   updateProgress,
@@ -99,13 +100,13 @@ const MODULE_HTML = {
     <svg class="ksb-spark ksb-spark-output" id="ksb-output-spark" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>`,
   speed: () => `
     <div class="ksb-stat">
-      <span class="ksb-stat-label">${t('速度')}<span class="ksb-stat-sub" id="ksb-duration-sub" hidden><span class="ksb-duration-word">${t('上轮')}</span><span id="ksb-duration-val"></span></span></span>
+      <span class="ksb-stat-label">${t('速度')}<span class="ksb-stat-sub" id="ksb-duration-sub" hidden><span class="ksb-duration-word" id="ksb-duration-word">TTFT</span><span id="ksb-duration-val"></span></span></span>
       <span class="ksb-stat-value" id="ksb-speed-val">--</span>
     </div>
     <svg class="ksb-spark ksb-spark-speed" id="ksb-speed-spark" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>`,
   duration: () => `
     <div class="ksb-stat">
-      <span class="ksb-stat-label">${t('上轮耗时')}</span>
+      <span class="ksb-stat-label" id="ksb-duration-label">${t('上轮 TTFT')}</span>
       <span class="ksb-stat-value" id="ksb-duration-value">--</span>
     </div>
     <svg class="ksb-spark ksb-spark-duration" id="ksb-duration-spark" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>`,
@@ -337,7 +338,12 @@ export async function loadWidgetConfig() {
   if (deps.isDisposed()) return;
   try {
     const stored = await chrome.storage.local.get(CONFIG_STORAGE_KEY);
-    applyWidgetConfig(stored[CONFIG_STORAGE_KEY]);
+    const raw = stored[CONFIG_STORAGE_KEY];
+    // 旧版本归一化（含 v4→v5 月卡半宽迁移）立即落盘 version: 5，
+    // 避免用户之后手动改回全宽又被下次启动的迁移回改。
+    const rawVersion = Number(raw?.version);
+    const migrated = Boolean(raw) && (!Number.isFinite(rawVersion) || rawVersion < 5);
+    applyWidgetConfig(raw, { persist: migrated });
   } catch (error) {
     console.warn('[Kimi Status] 读取面板配置失败', error);
   }
@@ -431,7 +437,9 @@ function cacheElements() {
     cachePct: byId('ksb-cache-pct'),
     speedVal: byId('ksb-speed-val'),
     durationSub: byId('ksb-duration-sub'),
+    durationWord: byId('ksb-duration-word'),
     durationVal: byId('ksb-duration-val'),
+    durationLabel: byId('ksb-duration-label'),
     durationValue: byId('ksb-duration-value'),
     agentStatus: byId('ksb-agent-status'),
     chartLabel: byId('ksb-chart-label'),
@@ -672,6 +680,9 @@ function moduleMenuHTML(id) {
   const rangeRow = id === 'usageChart'
     ? `<div class="ksb-menu-label">${t('统计范围')}</div>${menuOpts('chartRange', [['day', '24h'], ['week', '7d'], ['month', '30d']], mod.chartRange)}`
     : '';
+  const durationFormatRow = id === 'speed' || id === 'duration'
+    ? `<div class="ksb-menu-label">${t('耗时口径')}</div>${menuOpts('durationFormat', durationFormatOptions(), mod.durationFormat || 'ttft')}`
+    : '';
   const paceRow = id.startsWith('quota')
     ? `<div class="ksb-menu-label">${t('匀速参照线')}</div>${menuOpts('pace', [[true, t('显示')], [false, t('隐藏')]], mod.pace)}
       <div class="ksb-menu-label">${t('重置时间显示')}</div>${menuOpts('resetFormat', [['countdown', t('倒计时')], ['absolute', t('具体时间')]], mod.resetFormat || 'countdown')}`
@@ -691,6 +702,7 @@ function moduleMenuHTML(id) {
     : '';
   return `
     ${widthRow}
+    ${durationFormatRow}
     ${agentsRow}
     ${externalRow}
     ${statRow}
@@ -793,6 +805,10 @@ function applyMenuOption(id, kind, value) {
     next.modules[id].cacheHint = value === 'true';
   } else if (kind === 'chartRange') {
     next.modules[id].chartRange = value;
+  } else if (kind === 'durationFormat') {
+    const format = value === 'total' ? 'total' : 'ttft';
+    next.modules.speed.durationFormat = format;
+    next.modules.duration.durationFormat = format;
   } else if (kind === 'agentToggle') {
     const hidden = Array.isArray(next.modules.agents.hiddenAgents)
       ? [...next.modules.agents.hiddenAgents]

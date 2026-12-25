@@ -33,6 +33,7 @@ export const panel = {
     cacheReadTokens: 0,
     cacheCreationTokens: 0,
     lastDuration: 0,
+    lastTtft: 0,
     agentStatus: 'idle'
   },
   // 逐 step 样本：{ input, output, cachePct, speed, turnEnd? }，整宽模块的折线图数据源
@@ -251,22 +252,44 @@ export function pushStepSample(payload, agentId = 'main') {
   const streamDuration = payload.llmStreamDurationMs ?? payload.llmServerDecodeMs
     ?? timing.llmStreamDurationMs ?? timing.llmServerDecodeMs;
   const speed = decodeSpeed(usage.outputTokens, streamDuration);
+  const rawTtft = Number(payload.llmFirstTokenLatencyMs ?? timing.llmFirstTokenLatencyMs);
+  const ttft = Number.isFinite(rawTtft) && rawTtft > 0 ? rawTtft : null;
   const stepInput = totalInputTokens(usage);
   panel.sessionSamples.push({
     agentId,
     stepId: payload.stepId || payload.uuid || '',
+    turnId: String(payload.turnId || ''),
     input: stepInput,
     output: usage.outputTokens,
     cachePct: stepInput > 0 ? (usage.cacheReadTokens / stepInput) * 100 : null,
     speed,
+    ttft,
     outMs: Number.isFinite(Number(streamDuration)) ? Number(streamDuration) : null
   });
   if (panel.sessionSamples.length > SESSION_SAMPLE_LIMIT) panel.sessionSamples.shift();
 }
 
+// 上轮 TTFT 取该轮首个模型步（主代理优先）的 ttft；turnId 缺失时退回上一个轮末标记之后的样本段
+function computeLastTurnTtft(turnId = '') {
+  const key = String(turnId || '');
+  let pool;
+  if (key) {
+    pool = panel.sessionSamples.filter((s) => s.turnId === key && (s.agentId || 'main') === 'main');
+    if (!pool.length) pool = panel.sessionSamples.filter((s) => s.turnId === key);
+  } else {
+    let start = panel.sessionSamples.length - 1;
+    while (start >= 0 && panel.sessionSamples[start].turnEnd !== true) start -= 1;
+    pool = panel.sessionSamples.slice(start + 1).filter((s) => (s.agentId || 'main') === 'main');
+    if (!pool.length) pool = panel.sessionSamples.slice(start + 1);
+  }
+  const hit = pool.find((s) => Number.isFinite(s.ttft) && s.ttft > 0);
+  return hit ? hit.ttft : 0;
+}
+
 // 重放的轮次结束：只记耗时样本与轮末标记，不播 Stars、不动状态
 export function pushReplayedTurnDuration(payload) {
   const duration = Number(payload.durationMs ?? payload.duration_ms ?? payload.duration);
+  panel.metrics.lastTtft = computeLastTurnTtft(payload.turnId);
   if (Number.isFinite(duration) && duration > 0) {
     panel.metrics.lastDuration = duration;
     panel.turnDurations.push(duration);
@@ -283,8 +306,9 @@ export function markLastSampleTurnEnd() {
 }
 
 // 记录本轮耗时样本（实时 turn.ended 用）
-export function recordTurnDuration(duration) {
+export function recordTurnDuration(duration, turnId = '') {
   panel.metrics.lastDuration = duration;
+  panel.metrics.lastTtft = computeLastTurnTtft(turnId);
   panel.turnDurations.push(duration);
   if (panel.turnDurations.length > SESSION_SAMPLE_LIMIT) panel.turnDurations.shift();
 }
@@ -310,6 +334,7 @@ export function resetSessionAgents() {
 // 清空会话历史（折线、代理统计），用于快照失败或切会话后的本地恢复
 export function clearSessionHistory() {
   panel.metrics.lastDuration = 0;
+  panel.metrics.lastTtft = 0;
   panel.sessionSamples.length = 0;
   panel.turnDurations.length = 0;
   resetSessionAgents();
@@ -322,6 +347,7 @@ export function resetMetrics() {
   panel.metrics.cacheReadTokens = 0;
   panel.metrics.cacheCreationTokens = 0;
   panel.metrics.lastDuration = 0;
+  panel.metrics.lastTtft = 0;
   panel.metrics.agentStatus = 'idle';
   // 游标不在这里重置：startSession 已统一归零，
   // 空壳快照/快照失败只是数据不可用，不能据此把游标打回 0 触发全量重放

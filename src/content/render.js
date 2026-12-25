@@ -156,17 +156,38 @@ export function updatePerfDisplay() {
     panel.els.speedVal.title = hint;
     panel.els.speedVal.setAttribute('aria-label', `${panel.els.speedVal.textContent}，${hint}`);
   }
+  const speedUseTtft = (panel.widgetConfig.modules.speed?.durationFormat || 'ttft') !== 'total';
   if (panel.els.durationSub && panel.els.durationVal) {
-    if (metrics.lastDuration > 0) {
-      panel.els.durationVal.textContent = fmtDuration(metrics.lastDuration);
+    const subValue = speedUseTtft ? metrics.lastTtft : metrics.lastDuration;
+    const subWord = speedUseTtft ? 'TTFT' : t('上轮');
+    if (panel.els.durationWord && panel.els.durationWord.textContent !== subWord) {
+      panel.els.durationWord.textContent = subWord;
+    }
+    if (subValue > 0) {
+      panel.els.durationVal.textContent = fmtDuration(subValue);
       panel.els.durationSub.hidden = false;
     } else {
       panel.els.durationSub.hidden = true;
     }
+    const subHint = speedUseTtft
+      ? t('上轮首 Token 延迟（首个模型步骤的 TTFT），可在 ≡ 菜单切换为上轮总耗时')
+      : t('上轮总耗时（含 TTFT、生成与工具执行），可在 ≡ 菜单切换为 TTFT');
+    panel.els.durationSub.title = subHint;
+    panel.els.durationSub.setAttribute('aria-label', `${subWord} ${fmtDuration(subValue)}，${subHint}`);
   }
-  // 独立的「上轮耗时」模块
+  // 独立的「上轮耗时」模块（与速度右上角共用同一套口径选项，各自菜单可切）
+  const durationUseTtft = (panel.widgetConfig.modules.duration?.durationFormat || 'ttft') !== 'total';
+  const durationHint = durationUseTtft
+    ? t('上轮首 Token 延迟（首个模型步骤的 TTFT）')
+    : t('上轮总耗时（含 TTFT、生成与工具执行）');
+  if (panel.els.durationLabel) {
+    const label = durationUseTtft ? t('上轮 TTFT') : t('上轮耗时');
+    if (panel.els.durationLabel.textContent !== label) panel.els.durationLabel.textContent = label;
+  }
   if (panel.els.durationValue) {
-    panel.els.durationValue.textContent = metrics.lastDuration > 0 ? fmtDuration(metrics.lastDuration) : '--';
+    const value = durationUseTtft ? metrics.lastTtft : metrics.lastDuration;
+    panel.els.durationValue.textContent = value > 0 ? fmtDuration(value) : '--';
+    panel.els.durationValue.title = durationHint;
   }
 }
 
@@ -719,6 +740,11 @@ export function statMenuOptions() {
 /** 「点击跳转」的目标选项：标题行数据位与宠物小球共用一份（出口 utils.openDataLink） */
 export function dataLinkOptions() {
   return [['none', t('无跳转')], ['console', t('控制台')], ['subscription', t('充值页')]];
+}
+
+/** 上轮耗时口径选项：速度右上角与上轮耗时模块共用一份（菜单与显示同口径） */
+export function durationFormatOptions() {
+  return [['ttft', t('TTFT（首 token 延迟）')], ['total', t('上轮总耗时')]];
 }
 
 /** 两个数据位（标题行 + 宠物模块）的**唯一刷新入口**。

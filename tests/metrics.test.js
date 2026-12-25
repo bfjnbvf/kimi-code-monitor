@@ -234,9 +234,9 @@ test('Widget 配置：空输入与垃圾输入都回落到默认配置', () => {
 test('Widget 配置：默认布局（标题行隐藏作备份、宠物沉底置顶、额度沉底）', () => {
   const config = defaultWidgetConfig();
   assert.deepEqual(config.orderFull, ['input', 'cache', 'output', 'speed', 'usageChart']);
-  assert.equal(config.version, 4);
+  assert.equal(config.version, 5);
   assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaWeek', 'quotaMonth']);
-  assert.deepEqual(config.modules.quotaMonth, { show: 'mini', span: 2, pace: true, resetFormat: 'countdown' });
+  assert.deepEqual(config.modules.quotaMonth, { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' });
   assert.deepEqual(config.orderHidden, ['header', 'duration', 'external', 'agents']);
   assert.deepEqual(config.modules.header, {
     show: 'hidden', span: 2, stat: 'balance', dataLink: 'subscription'
@@ -244,7 +244,8 @@ test('Widget 配置：默认布局（标题行隐藏作备份、宠物沉底置�
   // 消耗量默认整宽在完整区末尾；上轮耗时/外部账户默认半宽隐藏（同行相邻）
   assert.equal(config.modules.usageChart.show, 'full');
   assert.equal(config.modules.usageChart.span, 2);
-  assert.deepEqual(config.modules.duration, { show: 'hidden', span: 1 });
+  assert.deepEqual(config.modules.duration, { show: 'hidden', span: 1, durationFormat: 'ttft' });
+  assert.equal(config.modules.speed.durationFormat, 'ttft');
   assert.deepEqual(config.modules.pet, {
     show: 'mini', span: 2, stat: 'daily', sidebarTidy: true, ballLink: 'none', cacheHint: false
   });
@@ -319,6 +320,14 @@ test('Widget 配置：非法字段逐项回落，标题行宽度强制整宽', (
   assert.equal(config.modules.usageChart.chartRange, 'week');
 });
 
+test('Widget 配置：上轮耗时口径 durationFormat 默认 ttft，可切 total 并拒绝非法值', () => {
+  assert.equal(normalizeWidgetConfig(null).modules.speed.durationFormat, 'ttft');
+  assert.equal(normalizeWidgetConfig({ modules: { speed: { durationFormat: 'total' } } }).modules.speed.durationFormat, 'total');
+  assert.equal(normalizeWidgetConfig({ modules: { duration: { durationFormat: 'total' } } }).modules.duration.durationFormat, 'total');
+  assert.equal(normalizeWidgetConfig({ modules: { speed: { durationFormat: 'nope' } } }).modules.speed.durationFormat, 'ttft');
+  assert.equal(normalizeWidgetConfig({ modules: { duration: { durationFormat: 123 } } }).modules.duration.durationFormat, 'ttft');
+});
+
 test('Widget 配置：子代理模块默认隐藏且强制整宽', () => {
   const defaults = defaultWidgetConfig();
   assert.deepEqual(defaults.modules.agents, { show: 'hidden', span: 2, hiddenAgents: [] });
@@ -349,7 +358,7 @@ test('Widget 配置：order 数组与显隐状态强制一致（含隐藏区）'
   assert.deepEqual(reordered.orderMini, ['quotaWeek', 'quota5h', 'pet', 'quotaMonth']);
 });
 
-test('Widget 配置：v3 → v4 只在固定区末尾追加全宽月卡，原有布局不动，v4 手动设置随后生效', () => {
+test('Widget 配置：v3 旧配置迁移在固定区末尾补半宽月卡，原有布局不动，手动设置随后生效', () => {
   const legacy = normalizeWidgetConfig({
     version: 3,
     modules: {
@@ -366,9 +375,9 @@ test('Widget 配置：v3 → v4 只在固定区末尾追加全宽月卡，原有
     orderMini: ['input', 'quota5h'],
     orderHidden: ['pet', 'quotaMonth']
   });
-  assert.equal(legacy.version, 4);
+  assert.equal(legacy.version, 5);
   assert.deepEqual(legacy.modules.quotaMonth, {
-    show: 'mini', span: 2, pace: true, resetFormat: 'countdown'
+    show: 'mini', span: 1, pace: true, resetFormat: 'countdown'
   });
   // 原有 orderFull / orderMini 成员相对顺序与显隐不变，月卡固定排末尾
   assert.deepEqual(legacy.orderFull, ['quotaWeek', 'speed']);
@@ -386,6 +395,57 @@ test('Widget 配置：v3 → v4 只在固定区末尾追加全宽月卡，原有
     show: 'hidden', span: 1, pace: true, resetFormat: 'countdown'
   });
   assert.ok(!manual.orderMini.includes('quotaMonth'));
+});
+
+test('Widget 配置：v4 → v5 仅迁移默认底部全宽月卡为半宽，已自定义布局与 v5 全宽不动', () => {
+  const baseMini = ['pet', 'quota5h', 'quotaWeek', 'quotaMonth'];
+  // 默认底部全宽槽位 → 半宽，orderMini 原封不动
+  const def = normalizeWidgetConfig({
+    version: 4,
+    modules: { quotaMonth: { show: 'mini', span: 2 } },
+    orderMini: baseMini
+  });
+  assert.equal(def.version, 5);
+  assert.equal(def.modules.quotaMonth.span, 1);
+  assert.deepEqual(def.orderMini, baseMini);
+
+  // 已手动改成半宽但排在非末尾 → 保持位置与宽度
+  const alreadyHalf = normalizeWidgetConfig({
+    version: 4,
+    modules: { quotaMonth: { show: 'mini', span: 1 } },
+    orderMini: ['pet', 'quotaMonth', 'quota5h', 'quotaWeek']
+  });
+  assert.equal(alreadyHalf.modules.quotaMonth.span, 1);
+  assert.deepEqual(alreadyHalf.orderMini, ['pet', 'quotaMonth', 'quota5h', 'quotaWeek']);
+
+  // 仍全宽但已拖离末尾位置 → 不动
+  const movedOrder = ['pet', 'quotaMonth', 'quota5h', 'quotaWeek'];
+  const moved = normalizeWidgetConfig({
+    version: 4,
+    modules: { quotaMonth: { show: 'mini', span: 2 } },
+    orderMini: movedOrder
+  });
+  assert.equal(moved.modules.quotaMonth.span, 2);
+  assert.deepEqual(moved.orderMini, movedOrder);
+
+  // 拖到展开区或隐藏区 → 不动
+  const inFull = normalizeWidgetConfig({
+    version: 4,
+    modules: { quotaMonth: { show: 'full', span: 2 } },
+    orderFull: ['quotaMonth', 'input'],
+    orderMini: ['pet', 'quota5h', 'quotaWeek']
+  });
+  assert.equal(inFull.modules.quotaMonth.show, 'full');
+  assert.equal(inFull.modules.quotaMonth.span, 2);
+  assert.deepEqual(inFull.orderFull[0], 'quotaMonth');
+
+  // v5 迁移后用户再手动改回全宽放在末尾 → 不再回改
+  const afterV5 = normalizeWidgetConfig({
+    version: 5,
+    modules: { quotaMonth: { show: 'mini', span: 2 } },
+    orderMini: baseMini
+  });
+  assert.equal(afterV5.modules.quotaMonth.span, 2);
 });
 
 test('Widget 配置：额度模块 pace 开关与消耗量统计范围', () => {

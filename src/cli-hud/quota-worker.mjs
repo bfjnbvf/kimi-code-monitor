@@ -126,12 +126,14 @@ export function normalizeQuota(body) {
   const fiveHour = entry(managed?.limit5h, 'usedRatio', 'resetAt')
     || entry(modern?.limit_5h, 'used_ratio', 'reset_time')
     || legacy(body?.limits?.find?.(item => Number(item?.window?.duration) === 300)?.detail);
-  const week = entry(managed?.limit7d, 'usedRatio', 'resetAt')
-    || entry(modern?.limit_7d, 'used_ratio', 'reset_time') || legacy(body?.usage);
   const rawMonth = monthlyQuota(managed) || monthlyQuota(modern);
   const month = rawMonth ? {
     percent: Math.min(100, rawMonth.usedRatio * 100), resetAt: rawMonth.resetAt
   } : null;
+  // 月套餐远端响应仍带顶层 usage 占位（limit=100, remaining=100），不当周额度回退。
+  const week = entry(managed?.limit7d, 'usedRatio', 'resetAt')
+    || entry(modern?.limit_7d, 'used_ratio', 'reset_time')
+    || (month ? null : legacy(body?.usage));
   const period = isMonthlyPlan(managed) || isMonthlyPlan(modern) ? 'month' : 'week';
   return fiveHour || week || month ? { fiveHour, week, month, period } : null;
 }

@@ -35,12 +35,12 @@ import { syncLocaleFromPage } from './i18n.js';
 panel.standaloneMode = true;
 
 // 面板页默认布局：
-// - Mini 区：宠物（整行，小蓝球跳充值页、显示今日消耗）+ 5h + 本周 + 本月额度
+// - Mini 区：宠物（整行，小蓝球跳充值页、显示今日消耗）+ 5h 与本月半宽并列（周卡无额度自动隐藏）
 // - 完整区：外部账户（整行）+ 输出/缓存/输入/速度
 // - 隐藏区：标题行 / 上轮耗时（整行）/ 代理 / 消耗图表（要图表拖出即可）
 // 首次启动写入 storage 后，长按编辑/拖拽/≡ 菜单照常持久化生效。
 const PANEL_WIDGET_CONFIG = {
-  version: 4,
+  version: 5,
   modules: {
     header: { show: 'hidden', span: 2, stat: 'balance', dataLink: 'subscription' },
     input: { show: 'full', span: 1 },
@@ -50,7 +50,7 @@ const PANEL_WIDGET_CONFIG = {
     duration: { show: 'hidden', span: 2 },
     quota5h: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
     quotaWeek: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
-    quotaMonth: { show: 'mini', span: 2, pace: true, resetFormat: 'countdown' },
+    quotaMonth: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
     usageChart: { show: 'hidden', span: 2, chartRange: 'week' },
     pet: { show: 'mini', span: 2, stat: 'daily', sidebarTidy: false, ballLink: 'subscription' },
     agents: { show: 'hidden', span: 2, hiddenAgents: [] },

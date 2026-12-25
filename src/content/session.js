@@ -236,6 +236,7 @@ function cachePanelState(sid) {
     cacheReadTokens: metrics.cacheReadTokens,
     cacheCreationTokens: metrics.cacheCreationTokens,
     lastDuration: metrics.lastDuration,
+    lastTtft: metrics.lastTtft,
     agentStatus: metrics.agentStatus,
     petStatusSince: getPetStatusSince(),
     sessionSamples: sessionSamples.slice(),
@@ -266,6 +267,7 @@ function restorePanelState(sid) {
   metrics.cacheReadTokens = cached.cacheReadTokens;
   metrics.cacheCreationTokens = cached.cacheCreationTokens;
   metrics.lastDuration = cached.lastDuration;
+  metrics.lastTtft = cached.lastTtft || 0;
   metrics.agentStatus = cached.agentStatus;
   // 复制再挂到 live 数组：后续 push/shift 不能回写缓存条目
   sessionSamples.length = 0;
