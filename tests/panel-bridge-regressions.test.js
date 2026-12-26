@@ -6,7 +6,7 @@ import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import { parseIdleMinutes } from '../src/cache-hint-rules.js';
 import { parseResetTime } from '../src/content/utils.js';
-import { weeklyQuota } from '../src/quota-plans.js';
+import { monthlyTotalQuota } from '../src/quota-plans.js';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 
@@ -367,7 +367,7 @@ test('quota：数字/秒级 reset 时间解析，5h 无效清空但 wallet-only 
   assert.equal(parseResetTime('2026-01-01T00:00:00Z'), Date.parse('2026-01-01T00:00:00Z'));
   assert.equal(parseResetTime('bad'), null);
   assert.deepEqual(
-    weeklyQuota({ limit7d: { usedRatio: 0.2, reset_time: 1_767_225_600 } }),
+    monthlyTotalQuota({ monthTotal: { usedRatio: 0.2, reset_time: 1_767_225_600 } }),
     { usedRatio: 0.2, resetAt: 1_767_225_600 }
   );
   assert.equal(parseIdleMinutes('27 mins ago'), 27);
@@ -451,12 +451,12 @@ test('loader __kcmMountInto 失败也记录 panelHost，看门狗可恢复；pan
     aside.appendChild(col);
     window.document.body.appendChild(aside);
     intervals.find((entry) => entry.delay === 500)?.cb(); // boot 重试
-    assert.ok(intervals.some((entry) => entry.delay === 1_000), '看门狗已启动');
+    assert.ok(intervals.some((entry) => entry.delay === 10_000), '看门狗已启动');
     assert.equal(window.__kcmMountInto(orphan), true);
     aside.remove();
     window.__kcmMountInto(orphan); // col 消失时返回 false 且更新 panelHost
     orphan.remove();
-    const watchdog = intervals.find((entry) => entry.delay === 1_000).cb;
+    const watchdog = intervals.find((entry) => entry.delay === 10_000).cb;
     watchdog();
     assert.equal(orphan.isConnected, false);
     window.document.body.appendChild(aside);

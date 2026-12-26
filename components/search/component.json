@@ -1,7 +1,7 @@
 {
   "id": "search",
   "name": "全文搜索",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "在 ⌘K 原生搜索面板中按范围、时间、会话状态和消息角色搜索全部历史对话内容；客户端重启后会话自动恢复搜索服务",
   "adapter": {
     "runtime": "python",

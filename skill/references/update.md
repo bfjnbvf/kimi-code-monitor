@@ -1,12 +1,17 @@
 # 更新检查与升级
 
+管理技能独立读取 `releases/skill.json`。六个组件读取 `releases/components.json`。旧版 Skill 15.1 继续读取兼容目录 `releases/registry.json`。把 3.8.1 的 Skill 14.2 升至 15.1 后，先执行 `kcmctl.mjs migrate`，再执行 `kcmctl.mjs update --all`。保留原有组件开关与用户数据。
+
+Web、CLI 的 `installMode` 为 `download-only`。使用 `kcmctl.mjs download web` 或 `kcmctl.mjs download cli` 获取校验后的 ZIP，由用户手动安装。下载不会写入安装记录。
+
+
 覆盖技能、面板和已登记插件的更新，以及未安装插件的安装引导。仅在用户主动要求检查更新或升级时运行检查；其他技能调用不检查版本。
 
 ## 检查流程
 
 1. 经 run 壳运行 `check-update.mjs [--json] [--app <客户端目录>]`。
-2. 脚本读取远端 `releases/registry.json`，遍历技能、面板和已登记插件；本地版本与开关只来自 `$KIMI_CODE_HOME/kcm/installed.json`。
-3. 输出 `未安装 / 可更新 / 已是最新 / 本地领先 / 已拒绝`。未安装且未被拒绝的插件也会附带其 `changelog`；组件状态为 `declined` 的当前版本不再展示。
+2. 脚本分别读取远端 `releases/skill.json` 与 `releases/components.json`，检查技能和组件版本；本地版本与开关只来自 `$KIMI_CODE_HOME/kcm/installed.json`。
+3. Web 和 CLI 只提示可下载的版本，其他组件输出 `未安装 / 可更新 / 已是最新 / 本地领先 / 已拒绝`。未安装且未被拒绝的插件也会附带其 `changelog`；组件状态为 `declined` 的当前版本不再展示。
 4. 每个组件的 `changelog` 已内嵌在注册表 JSON 中（保留最新 10 个版本），可直接读取并提取本地版本到远端版本之间的条目；跨多个版本时合并概括主要变化，用简洁的话向用户介绍，不要逐条照念完整 changelog。
 5. 网络失败时跳过本次检查并明确说明，不猜测版本或更换下载来源。
 
@@ -46,7 +51,7 @@
 - 宠物：检测 `$KIMI_CODE_HOME/kcm/pets/` 长期库与配置；有宠物素材或配置即记为已安装，按配置保留开启/关闭状态、当前宠物、缩放和素材。
 - 新版新增的 `preview`、`search` 不参与迁移，不自动安装，由用户主动要求或按未安装插件引导确认后安装。
 
-健康的现有组件不重新下载，后续更新全部使用 `registry.json`。
+健康的现有组件不重新下载，后续分别读取独立技能与组件目录。
 
 ## 收尾
 

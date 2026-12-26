@@ -1,8 +1,13 @@
 # KCM 组件规范
 
+管理技能独立读取 `releases/skill.json`。六个组件读取 `releases/components.json`。旧版 Skill 15.1 继续读取兼容目录 `releases/registry.json`。把 3.8.1 的 Skill 14.2 升至 15.1 后，先执行 `kcmctl.mjs migrate`，再执行 `kcmctl.mjs update --all`。保留原有组件开关与用户数据。
+
+Web、CLI 的 `installMode` 为 `download-only`。使用 `kcmctl.mjs download web` 或 `kcmctl.mjs download cli` 获取校验后的 ZIP，由用户手动安装。下载不会写入安装记录。
+
+
 ## 文件职责
 
-- `releases/registry.json`：发布目录。每个组件记录 `version`、下载地址 `url`、ZIP 的 `sha256`、内嵌 `changelog`（最新 10 个版本）和可选的 `requires` 依赖。
+- `releases/components.json`：发布目录。每个组件记录 `version`、下载地址 `url`、ZIP 的 `sha256`、内嵌 `changelog`（最新 10 个版本）和可选的 `requires` 依赖。
 - `components/<id>/component.json`：组件自身的 ID、版本、适配器与特殊生命周期规则；构建时原样进入 ZIP。
 - `skill/components/<id>/reference.md`：插件专属说明文档，随技能包分发，不包含插件程序文件。
 - `~/.kimi-code/kcm/installed.json`：本机组件状态记录，按组件保存 `{ version, status }`，`status` 取值为 `enabled`（已开启）、`disabled`（未开启）、`declined`（已拒绝）；没有记录的组件视为未安装。由 `kcmctl` 原子更新。
@@ -70,8 +75,8 @@ Python 适配器要求 Python 3.9+；全文搜索额外要求 Python SQLite 支�
 
 ## 构建与发布
 
-日常发布统一使用 `npm run release -- <id> --bump patch --note "..."`（`id` 为 `panel` / `web` / `cli` / `skill` / `pet` / `preview` / `search`）：所有目标统一读 `components/<id>/component.json` 版本源、写 `components/<id>/CHANGELOG.md`、产出统一命名的 `releases/<id>/kcm-<id>-v<版本>.zip`。其中 `panel` 只产一个两用包（手动补丁 `install.sh` 与注册表共用）；`web` 和 `cli` 为手动下载包，只更新文档直链与 `releases/SHA256SUMS`，**不改 `registry.json`**；其余注册表组件只更新注册表中目标一项，不改 `skill/MAINTENANCE.md` 过渡头字段，日常不需要 GitHub Release。详细参数与 `--install-local` 隔离实测说明见 `docs/RELEASE.md`。攒一批更新后统一发 GitHub 公告 Release 使用 `npm run announce`（以面板版本为编号，见 `docs/RELEASE.md`）。
+日常发布统一使用 `npm run release -- <id> --bump patch --note "..."`（`id` 为 `panel` / `web` / `cli` / `skill` / `pet` / `preview` / `search`）：所有目标统一读 `components/<id>/component.json` 版本源、写 `components/<id>/CHANGELOG.md`、产出统一命名的 `releases/<id>/kcm-<id>-v<版本>.zip`。其中 `panel` 只产一个两用包（手动补丁 `install.sh` 与注册表共用）；`web` 和 `cli` 为手动下载包，更新下载目录、文档直链与 `releases/SHA256SUMS`，**不改 `registry.json`**；其余注册表组件只更新注册表中目标一项，不改 `skill/MAINTENANCE.md` 过渡头字段，日常不需要 GitHub Release。详细参数与 `--install-local` 隔离实测说明见 `docs/RELEASE.md`。攒一批更新后统一发 GitHub 公告 Release 使用 `npm run announce`（以面板版本为编号，见 `docs/RELEASE.md`）。
 
-全量构建入口 `node scripts/build-components.mjs` 根据各注册表组件清单生成全部组件 ZIP（写入 `releases/<id>/`）、计算哈希并全量重写 `releases/registry.json`；运行时用 `releases/registry.json` 的 `url` 和 `sha256` 直接从仓库 `releases/` 目录下载组件。
+全量构建入口 `node scripts/build-components.mjs` 根据各注册表组件清单生成全部组件 ZIP（写入 `releases/<id>/`）、计算哈希并全量重写 `releases/components.json`；运行时用 `releases/components.json` 的 `url` 和 `sha256` 直接从仓库 `releases/` 目录下载组件。
 
 `npm run pack` 用于全量打包与 CI 可构建性校验，生成统一命名的 4 个根包（`kcm-web`、`kcm-panel`、`kcm-cli` 与桥接兼容用的根 `bridge.skillAsset`）加 5 个 `releases/<id>/` 组件包（共 9 个 zip）与根 `SHA256SUMS`。根 `SHA256SUMS` 不入库；入库清单是 `releases/SHA256SUMS`，只列 `releases/` 下当前 zip，可直接执行 `shasum -a 256 -c releases/SHA256SUMS` 校验。

@@ -9,6 +9,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 发布当前面板版本
+        type: boolean
+        default: false
 
 # 同一分支的新推送取消上一轮未跑完的任务
 concurrency:
@@ -30,6 +35,9 @@ jobs:
         run: |
           npm ci
           npm --prefix components/preview ci
+
+      - name: 校验独立技能和组件目录
+        run: node scripts/verify-catalogs.mjs
 
       - name: eslint
         run: npm run lint
@@ -80,3 +88,30 @@ jobs:
 
       - name: Windows 链路（install.cmd 双分支 + 卸载 + 技能 run.cmd 路径）
         run: node tests/windows-install.cjs
+
+  announce:
+    needs: [test, install-windows]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: 面板升版后汇总公告
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(node -p "'v'+require('./components/panel/component.json').version")
+          last=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')
+          if [ "$tag" = "$last" ]; then
+            echo "面板未升版，跳过公告"
+            exit 0
+          fi
+          node scripts/verify-catalogs.mjs
+          npm run announce -- --last "$last" --publish

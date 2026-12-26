@@ -11,7 +11,10 @@ import { stagePanel, stagePet, stagePreview, stageSearch, readComponentManifest 
 import { packSkill } from './lib/skill-package.mjs';
 import { zipDirectory } from './lib/zip.mjs';
 import { recentChangelog } from './lib/changelog.mjs';
-import { updateSha256Sums } from './lib/sha256sums.mjs';
+import { updateSha256Sums, updateReleasesSha256Sums, verifyReleasesSha256Sums } from './lib/sha256sums.mjs';
+import { writeCatalogs } from './lib/catalogs.mjs';
+import { packWeb } from './pack-web.mjs';
+import { packCliHud } from './pack-cli-hud.mjs';
 
 const DEFAULT_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const COMPONENT_IDS = ['skill', 'panel', 'pet', 'preview', 'search'];
@@ -36,8 +39,8 @@ export async function buildComponents({
   componentOnly = false,
 } = {}) {
   const absoluteRoot = path.resolve(root);
-  const targetReleases = path.resolve(releasesDir || path.join(absoluteRoot, 'releases'));
-  fs.mkdirSync(targetReleases, { recursive: true });
+  const destination = path.resolve(releasesDir || path.join(absoluteRoot, 'releases'));
+
 
   const skillManifest = readComponentManifest(absoluteRoot, 'skill');
   const panelManifest = readComponentManifest(absoluteRoot, 'panel');
@@ -48,7 +51,8 @@ export async function buildComponents({
   const previewArtifact = await ensurePreviewBuilt({ root: absoluteRoot });
   const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-components-'));
   try {
-    const skill = await packSkill({ root: absoluteRoot, releasesDir: targetReleases, componentOnly });
+    const targetReleases = path.join(stageRoot, 'releases');
+    const skill = await packSkill({ root: absoluteRoot, releasesDir: targetReleases, componentOnly: true });
 
     const panelStage = path.join(stageRoot, 'panel');
     await stagePanel({ root: absoluteRoot, destination: panelStage });
@@ -79,7 +83,7 @@ export async function buildComponents({
       components: {},
     };
     for (const [id, entry] of Object.entries(entries)) {
-      const payload = path.relative(absoluteRoot, entry.zip).split(path.sep).join('/');
+      const payload = 'releases/' + path.relative(targetReleases, entry.zip).split(path.sep).join('/');
       const changelogFile = path.join(absoluteRoot, 'components', id, 'CHANGELOG.md');
       const entryData = {
         version: entry.version,
@@ -99,8 +103,49 @@ export async function buildComponents({
     for (const id of COMPONENT_IDS) {
       if (!registry.components[id]) throw new Error(`注册表缺少组件：${id}`);
     }
-    if (updateChecksums) updateSha256Sums({ root: absoluteRoot });
-    return { registry, registryPath: output, zips: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.zip])) };
+    for (const [id, pack] of [['web', packWeb], ['cli', packCliHud]]) {
+      const { version } = readComponentManifest(absoluteRoot, id);
+      const zip = path.join(targetReleases, id, `kcm-${id}-v${version}.zip`);
+      await pack({ root: absoluteRoot, outFile: zip, updateChecksums: false });
+      entries[id] = { version, zip };
+    }
+    writeCatalogs(absoluteRoot, targetReleases);
+    const zips = Object.fromEntries(Object.entries(entries).map(([id, entry]) =>
+      [id, path.join(destination, id, path.basename(entry.zip))]));
+    const copies = Object.entries(zips).map(([id, file]) => [entries[id].zip, file]);
+    if (!componentOnly) {
+      const bridge = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'release', 'bridge.json')));
+      copies.push([skill.componentZip, path.join(absoluteRoot, bridge.skillAsset)]);
+    }
+    for (const name of ['registry.json', 'components.json', 'skill.json']) {
+      copies.push([path.join(targetReleases, name), path.join(destination, name)]);
+    }
+    // 暂存全部完成后再替换，校验或写入任一步出错均回滚。
+    const backups = new Map();
+    const files = [...copies.map(([, file]) => file), path.join(destination, 'SHA256SUMS'), path.join(absoluteRoot, 'SHA256SUMS')];
+    for (const file of files) {
+      const backup = path.join(stageRoot, 'backup-' + backups.size);
+      if (fs.existsSync(file)) fs.copyFileSync(file, backup);
+      backups.set(file, backup);
+    }
+    try {
+      for (const [source, file] of copies) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.copyFileSync(source, file);
+      }
+      if (updateChecksums && destination === path.join(absoluteRoot, 'releases')) {
+        updateReleasesSha256Sums({ root: absoluteRoot, scope: Object.keys(zips).map(id => 'releases/' + id + '/') });
+        verifyReleasesSha256Sums({ root: absoluteRoot });
+        updateSha256Sums({ root: absoluteRoot });
+      }
+    } catch (error) {
+      for (const [file, backup] of backups) {
+        if (fs.existsSync(backup)) fs.copyFileSync(backup, file);
+        else fs.rmSync(file, { force: true });
+      }
+      throw error;
+    }
+    return { registry, registryPath: path.join(destination, 'registry.json'), zips };
   } finally {
     fs.rmSync(stageRoot, { recursive: true, force: true });
   }

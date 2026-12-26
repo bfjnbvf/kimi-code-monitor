@@ -340,11 +340,16 @@ function formatTokenCount(value) {
   return String(number);
 }
 
-function decodeSpeed(outputTokens, durationMs) {
+function streamTokensPerSecond(outputTokens, durationMs) {
   const output = toNonNegativeInteger(outputTokens);
   const duration = Number(durationMs);
   if (!Number.isFinite(duration) || duration < MIN_SPEED_DURATION_MS || output === 0) return null;
-  return Math.round(output / (duration / 1_000));
+  return output / (duration / 1_000);
+}
+
+function decodeSpeed(outputTokens, durationMs) {
+  const rate = streamTokensPerSecond(outputTokens, durationMs);
+  return rate == null ? null : Math.round(rate);
 }
 
 function boosterBalanceYuan(wallet) {
@@ -382,7 +387,7 @@ function statusAppearance(status) {
 // 模块 id 即排序默认值；header 是标题行（固定整宽，高度与其他模块不同）
 const WIDGET_MODULE_IDS = [
   'header', 'input', 'cache', 'output', 'speed', 'duration',
-  'quota5h', 'quotaWeek', 'quotaMonth', 'usageChart', 'pet', 'agents', 'external'
+  'quota5h', 'quotaMonth', 'usageChart', 'pet', 'agents', 'external'
 ];
 const WIDGET_SHOW_STATES = ['full', 'mini', 'hidden'];
 const CHART_RANGES = ['day', 'week', 'month'];
@@ -398,7 +403,7 @@ const DURATION_FORMATS = ['ttft', 'total'];
 
 function defaultWidgetConfig() {
   return {
-    version: 5,
+    version: 6,
     modules: {
       header: { show: 'hidden', span: 2, stat: 'balance', dataLink: 'subscription' },
       input: { show: 'full', span: 1 },
@@ -407,7 +412,6 @@ function defaultWidgetConfig() {
       speed: { show: 'full', span: 1, durationFormat: 'ttft' },
       duration: { show: 'hidden', span: 1, durationFormat: 'ttft' },
       quota5h: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
-      quotaWeek: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
       quotaMonth: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
       usageChart: { show: 'full', span: 2, chartRange: 'week' },
       pet: { show: 'mini', span: 2, stat: 'daily', sidebarTidy: true, ballLink: 'none', cacheHint: false },
@@ -415,7 +419,7 @@ function defaultWidgetConfig() {
       external: { show: 'hidden', span: 1, hiddenAccounts: [] }
     },
     orderFull: ['input', 'cache', 'output', 'speed', 'usageChart'],
-    orderMini: ['pet', 'quota5h', 'quotaWeek', 'quotaMonth'],
+    orderMini: ['pet', 'quota5h', 'quotaMonth'],
     orderHidden: ['header', 'duration', 'external', 'agents']
   };
 }
@@ -436,11 +440,7 @@ function normalizeWidgetConfig(raw) {
       dataLink: legacy.balanceLink || legacy.dataLink
     };
   }
-  // v2 → v3：宠物默认从半宽改为全宽（仅迁移一次，之后的手动调整不受影响）
-  if ((!Number.isFinite(Number(source.version)) || Number(source.version) < 3) && rawModules.pet) {
-    rawModules.pet = { ...rawModules.pet, span: 2 };
-  }
-  // v4 引入月卡（v4 时代默认全宽沉底，v5 起默认半宽紧随 5h）；preMonthConfig 处理 v4 之前的旧配置
+  // v4 之前没有月额度，保留所有已有模块的显式宽度。
   const rawVersion = Number(source.version);
   const preMonthConfig = !Number.isFinite(rawVersion) || rawVersion < 4;
 
@@ -526,16 +526,14 @@ function normalizeWidgetConfig(raw) {
   const orderMini = reconcile(source.orderMini, 'mini', defaults.orderMini)
     .filter((id) => !preMonthConfig || id !== 'quotaMonth');
   if (preMonthConfig) orderMini.push('quotaMonth');
-  // v4 → v5：仍处默认底部全宽槽位的月卡改为半宽（自动补到 5h 右侧），不挪动 orderMini；
-  // 已手动改半宽或移离末尾槽位的用户布局保持原样，version 升到 5 保证只迁一次。
-  if (Number.isFinite(rawVersion) && rawVersion >= 4 && rawVersion < 5
-      && modules.quotaMonth.show === 'mini'
-      && modules.quotaMonth.span === 2
-      && orderMini.at(-1) === 'quotaMonth') {
-    modules.quotaMonth = { ...modules.quotaMonth, span: 1 };
+  // 仅迁移旧版固定区末尾的额度组。自定义位置、隐藏状态及升级后手调的宽度保持原样。
+  if ((!Number.isFinite(rawVersion) || rawVersion < 6)
+      && orderMini.at(-2) === 'quota5h' && orderMini.at(-1) === 'quotaMonth') {
+    modules.quota5h.span = 1;
+    modules.quotaMonth.span = 1;
   }
   return {
-    version: 5,
+    version: 6,
     modules,
     orderFull: reconcile(source.orderFull, 'full', defaults.orderFull),
     orderMini,
@@ -562,6 +560,7 @@ export {
   cacheReadPercentage,
   CHART_RANGES,
   decodeSpeed,
+  streamTokensPerSecond,
   defaultWidgetConfig,
   emptyUsageBucket,
   formatTokenCount,

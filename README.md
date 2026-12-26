@@ -18,9 +18,11 @@ Kimi Code 的用量监控与功能组件，包含桌面客户端组件、Chrome 
 
 手动安装与卸载见[桌面端说明](docs/DESKTOP-PATCH.md)。面板、文件预览和全文搜索可独立安装；桌面宠物依赖面板，默认关闭。
 
+也可以让 Skill 下载 Web 扩展和 CLI HUD。下载后请按下方步骤手动安装。
+
 ### Chrome / Edge 扩展
 
-1. 从仓库发行目录下载并解压 [kcm-web-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/web/kcm-web-v4.0.1.zip)（无需等待 GitHub Release；哈希可与 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS) 对应行核对）。
+1. 从仓库发行目录下载并解压 [kcm-web-v4.0.2.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/web/kcm-web-v4.0.2.zip)（无需等待 GitHub Release；哈希可与 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS) 对应行核对）。
 2. 在 `chrome://extensions` 开启开发者模式并加载解压目录。
 3. 打开 `kimi web` 页面。默认端口 `58627` 可直接使用；其他端口在扩展弹窗中点击「在此站点启用」。
 
@@ -30,7 +32,7 @@ Kimi Code 的用量监控与功能组件，包含桌面客户端组件、Chrome 
 
 给 Kimi Code 的终端界面（TUI）底部加一条状态栏，实时显示额度和 token 消耗，相当于桌面面板在终端里的迷你版。需要 Node.js 20+：
 
-1. 从仓库发行目录下载并解压 [kcm-cli-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kcm-cli-v4.0.1.zip)（哈希见 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)）。
+1. 从仓库发行目录下载并解压 [kcm-cli-v4.0.2.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kcm-cli-v4.0.2.zip)（哈希见 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)）。
 2. 运行 `node scripts/install-cli-hud.mjs --width 120`（`--width` 是状态栏宽度，按你的终端调）。
 3. 在 Kimi 里执行 `/reload-tui` 或重启窗口，状态栏就出现了。
 
@@ -40,7 +42,7 @@ Kimi Code 的用量监控与功能组件，包含桌面客户端组件、Chrome 
 
 ### 用量与状态面板
 
-- 显示 5 小时、本周额度和重置时间。
+- 5 小时与本月额度各占半行，显示重置时间。
 - 统计输入、输出、缓存命中、生成速度和加油包余额。
 - 提供 24 小时、7 天和 30 天用量统计，以及日期范围和活跃热力图。
 - 显示模型生成、工具执行、子代理、限流和断线状态。

@@ -102,7 +102,7 @@ test('panel-app：挂载出与侧栏一致的 #ksb-widget，默认布局分区�
     assert.ok(widget.closest('#ksb-panel-host'), '面板应挂在宿主容器内');
     // 默认布局：Mini 区宠物（整行）+两条额度；完整区外部账户（整行）+四个数值模块；
     // 标题行/上轮耗时/代理/消耗图表默认收进隐藏区（不渲染）
-    for (const id of ['pet', 'quota5h', 'quotaWeek', 'external', 'output', 'cache', 'input', 'speed']) {
+    for (const id of ['pet', 'quota5h', 'quotaMonth', 'external', 'output', 'cache', 'input', 'speed']) {
       assert.ok(
         widget.querySelector(`.ksb-module[data-module="${id}"]`),
         `模块 ${id} 应渲染`
@@ -172,7 +172,7 @@ test('panel-app：桥接消息驱动额度 / 统计 / 会话事件渲染', async
 
     push({ v: 1, type: 'quota', quota: {
       limit5h: { usedRatio: 0.073, resetAt: new Date(Date.now() + 2.5 * 3600e3).toISOString() },
-      limit7d: { usedRatio: 0.392, resetAt: new Date(Date.now() + 4 * 86400e3).toISOString() }
+      monthTotal: { usedRatio: 0.392, resetAt: new Date(Date.now() + 4 * 86400e3).toISOString() }
     }});
     assert.equal(
       window.document.getElementById('ksb-5h-pct').textContent,
@@ -180,9 +180,9 @@ test('panel-app：桥接消息驱动额度 / 统计 / 会话事件渲染', async
       '5h 额度应按 usedRatio×100 渲染'
     );
     assert.equal(
-      window.document.getElementById('ksb-week-pct').textContent,
+      window.document.getElementById('ksb-month-pct').textContent,
       '39%',
-      '本周额度应渲染'
+      '本月额度应渲染'
     );
     assert.ok(
       window.document.querySelector('#ksb-5h-reset .ksb-reset-full').textContent.length > 0,
@@ -642,7 +642,7 @@ test('panel-app：相同状态文案不重复写 DOM', async () => {
   const { window } = createPage();
   const ticks = [];
   window.setInterval = (callback, delay) => {
-    if (delay === 1_000) ticks.push(callback);
+    if (delay === 2_000) ticks.push(callback);
     return 1;
   };
   try {
@@ -1498,7 +1498,7 @@ test('panel-app：协议 2 / 3 订阅失败会关闭连接以触发重连', asyn
   await check(3);
 });
 
-test('panel-app：新套餐自动隐藏周卡并显示月卡，老套餐恢复周卡并存，缺月额度时显示默认空缺', async () => {
+test('panel-app：仅显示月卡，忽略旧周窗口，缺月额度时显示默认空缺', async () => {
   const { window } = createPage();
   try {
     setVisibleConfig(window);
@@ -1515,11 +1515,11 @@ test('panel-app：新套餐自动隐藏周卡并显示月卡，老套餐恢复�
       monthTotal: { usedRatio: 0.4988, resetAt },
       monthCode: { usedRatio: 0.4046, resetAt }
     } });
-    assert.equal(weekModule().style.display, 'none');
-    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
+    assert.equal(weekModule(), null);
+    assert.equal(window.document.getElementById('ksb-week-label'), null);
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
     assert.ok(window.document.getElementById('ksb-month-reset').textContent.length > 0);
-    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), '0');
+    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), null);
 
     push({ v: 1, type: 'quota', quota: {
       limit5h: { usedRatio: 0.128, resetAt },
@@ -1527,11 +1527,11 @@ test('panel-app：新套餐自动隐藏周卡并显示月卡，老套餐恢复�
       monthTotal: { usedRatio: 0.6164, resetAt },
       monthCode: { usedRatio: 0.5088, resetAt }
     } });
-    assert.equal(weekModule().style.display, '');
-    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
-    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '39%');
+    assert.equal(weekModule(), null);
+    assert.equal(window.document.getElementById('ksb-week-label'), null);
+    assert.equal(window.document.getElementById('ksb-week-pct'), null);
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '61%');
-    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), '1');
+    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), null);
 
     push({ v: 1, type: 'quota', quota: {
       limit5h: { usedRatio: 0.128, resetAt },
@@ -1545,7 +1545,7 @@ test('panel-app：新套餐自动隐藏周卡并显示月卡，老套餐恢复�
   }
 });
 
-test('panel-app：周月并存时本周卡与本月卡同时显示，兼容 camelCase 与 snake_case 字段', async () => {
+test('panel-app：周月并存时仅显示月卡，兼容 camelCase 与 snake_case 字段', async () => {
   const { window } = createPage();
   try {
     setVisibleConfig(window);
@@ -1562,8 +1562,8 @@ test('panel-app：周月并存时本周卡与本月卡同时显示，兼容 came
       monthTotal: { usedRatio: 0.6164, resetAt },
       monthCode: { usedRatio: 0.5088, resetAt }
     } });
-    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
-    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '3%');
+    assert.equal(window.document.getElementById('ksb-week-label'), null);
+    assert.equal(window.document.getElementById('ksb-week-pct'), null);
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '61%');
     assert.ok(Math.abs(parseFloat(window.document.getElementById('ksb-month-fill').style.width) - 61.64) < 1e-6);
 
@@ -1599,33 +1599,33 @@ test('panel-app：钱包快照推送只更新余额，不清月卡也不误刷�
       limit5h: { usedRatio: 0.01, resetAt },
       monthTotal: { usedRatio: 0.4988, resetAt }
     } });
-    assert.equal(weekModule().style.display, 'none');
+    assert.equal(weekModule(), null);
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
 
     push(walletMsg('99900000000'));
-    assert.equal(weekModule().style.display, 'none');
+    assert.equal(weekModule(), null);
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
-    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), '0');
+    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), null);
 
     push({ v: 1, type: 'quota', quota: {
       limit5h: { usedRatio: 0.06, resetAt },
       limit7d: { usedRatio: 0.392, resetAt },
       monthTotal: { usedRatio: 0.6164, resetAt }
     } });
-    assert.equal(weekModule().style.display, '');
+    assert.equal(weekModule(), null);
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '61%');
 
     push(walletMsg('88800000000'));
-    assert.equal(weekModule().style.display, '');
-    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '39%');
+    assert.equal(weekModule(), null);
+    assert.equal(window.document.getElementById('ksb-week-pct'), null);
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '61%');
-    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), '1');
+    assert.equal(window.localStorage.getItem('kimi-statusbar.has-week-quota'), null);
   } finally {
     window.close();
   }
 });
 
-test('panel-app：v4 默认底部全宽月卡加载时迁半宽并落盘 version 5，自定义槽位不动', async () => {
+test('panel-app：v4 默认底部全宽月卡加载时迁半宽并落盘 version 6，自定义槽位不动', async () => {
   const runWithConfig = async (storedConfig) => {
     const { window } = createPage();
     window.localStorage.setItem('kimi-statusbar.config', JSON.stringify(storedConfig));
@@ -1647,7 +1647,7 @@ test('panel-app：v4 默认底部全宽月卡加载时迁半宽并落盘 version
     return result;
   };
 
-  // 默认底部全宽槽位 → 迁半宽、落到 5h 后并立即持久化 version: 5
+  // 默认底部全宽槽位 → 迁半宽、落到 5h 后并立即持久化 version: 6
   const migrated = await runWithConfig({
     version: 4,
     modules: {
@@ -1657,23 +1657,23 @@ test('panel-app：v4 默认底部全宽月卡加载时迁半宽并落盘 version
   });
   assert.equal(migrated.monthSpan2, false);
   assert.deepEqual(migrated.visibleMini, ['pet', 'quota5h', 'quotaMonth']);
-  assert.equal(migrated.stored.version, 5);
+  assert.equal(migrated.stored.version, 6);
   assert.equal(migrated.stored.modules.quotaMonth.span, 1);
   assert.equal(migrated.stored.modules.quotaMonth.pace, false, '用户原有匀速开关偏好保留');
   assert.equal(migrated.stored.modules.quotaMonth.resetFormat, 'absolute');
 
-  // 已把全宽月卡拖到非末尾槽位 → 宽度与顺序不动，但仍标记为 version: 5
+  // 已把全宽月卡拖到非末尾槽位 → 宽度与顺序不动，但仍标记为 version: 6
   const custom = await runWithConfig({
     version: 4,
     modules: { quotaMonth: { show: 'mini', span: 2 } },
     orderMini: ['pet', 'quotaMonth', 'quota5h', 'quotaWeek']
   });
   assert.equal(custom.monthSpan2, true);
-  assert.deepEqual(custom.stored.orderMini, ['pet', 'quotaMonth', 'quota5h', 'quotaWeek']);
-  assert.equal(custom.stored.version, 5);
+  assert.deepEqual(custom.stored.orderMini, ['pet', 'quotaMonth', 'quota5h']);
+  assert.equal(custom.stored.version, 6);
   assert.equal(custom.stored.modules.quotaMonth.span, 2);
 
-  // v5 下用户手动改回的全宽 → 不被回改
+  // v6 下用户手动改回的全宽 → 不被回改
   const manualFull = await runWithConfig({
     ...migrated.stored,
     modules: { ...migrated.stored.modules, quotaMonth: { ...migrated.stored.modules.quotaMonth, span: 2 } }
@@ -1706,7 +1706,7 @@ test('panel-app：预置 v3 老配置升级后原布局不动，底部补半宽�
     const widget = window.document.getElementById('ksb-widget');
     const idsIn = (selector) => [...widget.querySelectorAll(selector)].map((el) => el.dataset.module);
     assert.deepEqual(idsIn('.ksb-region-full .ksb-module'), ['speed', 'output']);
-    assert.deepEqual(idsIn('.ksb-region-mini .ksb-module'), ['pet', 'input', 'quotaWeek', 'quotaMonth']);
+    assert.deepEqual(idsIn('.ksb-region-mini .ksb-module'), ['pet', 'input', 'quotaMonth']);
     assert.equal(widget.querySelector('.ksb-module[data-module="quota5h"]'), null);
     const monthModule = widget.querySelector('.ksb-module[data-module="quotaMonth"]');
     assert.ok(!monthModule.classList.contains('ksb-span-2'));
@@ -1714,7 +1714,7 @@ test('panel-app：预置 v3 老配置升级后原布局不动，底部补半宽�
     window.__kcm.push({ v: 1, type: 'quota', quota: {
       monthTotal: { usedRatio: 0.5, resetAt: new Date(Date.now() + 86400e3).toISOString() }
     } });
-    assert.equal(widget.querySelector('.ksb-module[data-module="quotaWeek"]').style.display, 'none');
+    assert.equal(widget.querySelector('.ksb-module[data-module="quotaWeek"]'), null);
     assert.equal(idsIn('.ksb-region-mini .ksb-module').at(-1), 'quotaMonth');
   } finally {
     window.close();

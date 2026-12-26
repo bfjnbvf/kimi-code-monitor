@@ -1,3 +1,4 @@
+import { REFRESH, visibleInterval } from '../refresh.js';
 /**
  * 长期统计域（CLI 按天汇总 + 外部账户）
  *
@@ -12,12 +13,12 @@ import { panel } from './panel-state.js';
 import { renderChart, renderAgents, renderStatSlots, renderExternal } from './render.js';
 import { allowSensitiveLocalData } from './data-boundary.js';
 
-const CLI_REFRESH_AFTER_TURN_MS = 1_500;
+const CLI_REFRESH_AFTER_TURN_MS = REFRESH.settle;
 const CLI_REFRESH_STALE_MS = 60_000;
 // 后台 getCliUsageStatus 内部权限查询已有 ~2.5s 超时；前端仍保留消息超时兜底，防止极端情况下 sendMessage 永久 pending。
 const CLI_STATUS_TIMEOUT_MS = 8_000;
-const CLI_AUTO_POLL_INTERVAL_MS = 30_000;
-const SERVER_SOURCE_SYNC_INTERVAL_MS = 20_000;
+const CLI_AUTO_POLL_INTERVAL_MS = REFRESH.slow;
+const SERVER_SOURCE_SYNC_INTERVAL_MS = REFRESH.slow;
 const SERVER_SOURCE_RETRY_INTERVAL_MS = 5_000;
 const SERVER_META_PROBE_TIMEOUT_MS = 3_000;
 const SERVER_CREDENTIAL_KEY = 'kimi-web.server-credential';
@@ -103,9 +104,9 @@ function syncLocalServerSource({ force = false } = {}) {
 
 function ensureAutoPoll() {
   if (cliAutoPollTimer) return;
-  cliAutoPollTimer = setInterval(() => {
+  cliAutoPollTimer = visibleInterval(() => {
     if (deps.isDisposed() || (typeof document !== 'undefined' && document.hidden)) return;
-    loadUsageDaily({ refreshIfStale: true }).catch(() => {});
+    return loadUsageDaily({ refreshIfStale: true }).catch(() => {});
   }, CLI_AUTO_POLL_INTERVAL_MS);
   cliAutoPollTimer?.unref?.();
 }
@@ -170,7 +171,7 @@ export function scheduleCliUsageRefresh() {
   // turn.ended 可能早于 wire 异步落盘；稍后只触发一次低频增量校准。
   cliRefreshTimer = setTimeout(() => {
     cliRefreshTimer = null;
-    if (deps.isDisposed()) return;
+    if (deps.isDisposed() || globalThis.document?.hidden) return;
     sendCliStatusWithTimeout()
       .then((status) => {
         if (!status?.canRefresh || deps.isDisposed()) return null;
@@ -197,6 +198,6 @@ export async function fetchExternalProviders() {
 export function disposeUsageDaily() {
   if (cliRefreshTimer) clearTimeout(cliRefreshTimer);
   cliRefreshTimer = null;
-  if (cliAutoPollTimer) clearInterval(cliAutoPollTimer);
+  if (cliAutoPollTimer) cliAutoPollTimer();
   cliAutoPollTimer = null;
 }

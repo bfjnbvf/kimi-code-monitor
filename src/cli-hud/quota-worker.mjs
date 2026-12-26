@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { kapToken } from '../kap-auth.mjs';
 import { quotaPercentage } from '../metrics.js';
-import { isMonthlyPlan, monthlyQuota } from '../quota-plans.js';
+import { monthlyQuota } from '../quota-plans.js';
 
 export const INSTANCE_HEARTBEAT_MAX_AGE_MS = 90_000;
 const MAX_CLOCK_SKEW_MS = 30_000;
@@ -130,12 +130,7 @@ export function normalizeQuota(body) {
   const month = rawMonth ? {
     percent: Math.min(100, rawMonth.usedRatio * 100), resetAt: rawMonth.resetAt
   } : null;
-  // 月套餐远端响应仍带顶层 usage 占位（limit=100, remaining=100），不当周额度回退。
-  const week = entry(managed?.limit7d, 'usedRatio', 'resetAt')
-    || entry(modern?.limit_7d, 'used_ratio', 'reset_time')
-    || (month ? null : legacy(body?.usage));
-  const period = isMonthlyPlan(managed) || isMonthlyPlan(modern) ? 'month' : 'week';
-  return fiveHour || week || month ? { fiveHour, week, month, period } : null;
+  return fiveHour || month ? { fiveHour, month, period: 'month' } : null;
 }
 
 export async function fetchQuota(home, fetchFn = fetch, options = {}) {

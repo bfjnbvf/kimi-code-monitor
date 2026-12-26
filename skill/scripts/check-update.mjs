@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import https from 'node:https';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findClientApp } from '../../src/client-app.mjs';
-import { decideComponents, extractChangelog, parseRegistry, installedPath } from '../../src/component-registry.mjs';
-import { migrateInstalled } from './kcmctl.mjs';
+import { decideComponents, extractChangelog, installedPath } from '../../src/component-registry.mjs';
+import { migrateInstalled, loadRegistry } from './kcmctl.mjs';
 
-const REGISTRY_URL = 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json';
+
 // 【临时过渡兼容层，到期删除】RELEASE_PATH / isOfficialReleaseDownload / parseMaintenance / decideUpdate
-// 仅保留给过渡期自洽测试与兼容说明；当前 main() 只走 registry.json + installed.json。
+// 仅保留给过渡期自洽测试与兼容说明；当前 main() 使用 skill.json、components.json 与 installed.json。
 // 删除清单见 docs/RELEASE.md「过渡期结束后的清理清单」。
 const RELEASE_PATH = /^\/bfjnbvf\/kimi-code-monitor\/releases\/download\/[^/]+\/[^/]+$/;
 
@@ -86,46 +85,13 @@ export function decideUpdate({ localSkillVersion, remoteSkillVersion, remotePatc
   };
 }
 
-function fetchText(url, redirectsLeft = 3) {
-  return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'kimi-code-monitor-update-check' } }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        if (redirectsLeft === 0) {
-          reject(new Error('远端说明书重定向次数过多'));
-          return;
-        }
-        const next = new URL(res.headers.location, url);
-        if (next.protocol !== 'https:') {
-          reject(new Error('远端说明书重定向到了非 HTTPS 地址'));
-          return;
-        }
-        resolve(fetchText(next.href, redirectsLeft - 1));
-        return;
-      }
-      if (res.statusCode !== 200) {
-        res.resume();
-        const error = new Error(`远端说明书 HTTP ${res.statusCode}`);
-        error.statusCode = res.statusCode;
-        reject(error);
-        return;
-      }
-      res.setEncoding('utf8');
-      let text = '';
-      res.on('data', (chunk) => {
-        text += chunk;
-        if (text.length > 1024 * 1024) req.destroy(new Error('远端说明书超过 1 MiB'));
-      });
-      res.on('end', () => resolve(text));
-    });
-    req.setTimeout(15000, () => req.destroy(new Error('远端说明书请求超时')));
-    req.on('error', reject);
-  });
-}
-
 function printHuman(result) {
   console.log(`INFO  客户端：${result.app}`);
   for (const [id, component] of Object.entries(result.components)) {
+    if (component.action === 'download') {
+      console.log(`${id}  手动安装，最新版本 ${component.remote}，使用 download ${id} 下载`);
+      continue;
+    }
     const enabled = component.enabled === null ? '' : component.enabled ? ' · 开启' : ' · 关闭';
     if (component.status === 'update') console.log(`${id}  需要更新（${component.local} → ${component.remote}）${enabled}`);
     else if (component.status === 'up-to-date') console.log(`${id}  已是最新（${component.local}）${enabled}`);
@@ -151,9 +117,7 @@ async function main() {
   const app = findClientApp({ app: appArg });
   if (!app) throw new Error('未找到 Kimi Code 桌面客户端；可用 --app 指定客户端目录');
   const installed = migrateInstalled('', app);
-  const registry = process.env.KCM_REGISTRY_FILE
-    ? parseRegistry(fs.readFileSync(process.env.KCM_REGISTRY_FILE, 'utf8'))
-    : parseRegistry(await fetchText(REGISTRY_URL));
+  const registry = await loadRegistry();
   const components = decideComponents(registry, installed);
   const changelogs = {};
   for (const [id, component] of Object.entries(components)) {

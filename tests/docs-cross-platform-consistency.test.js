@@ -63,8 +63,10 @@ test('DESKTOP-PATCH、SKILL-INSTALL 与 CLI-HUD 的资产版本、过渡地址�
   assertTransitionDownload(field('patch-download'), 'patch');
   assert.ok(skillInstall.includes('releases/registry.json'));
   assert.ok(skillInstall.includes('`version`、`url`、`sha256`'));
-  assert.ok(skillInstall.includes("r['components']['skill']['url']"));
-  assert.ok(skillInstall.includes("r['components']['skill']['sha256']"));
+  assert.ok(skillInstall.includes('releases/skill.json'));
+  assert.ok(skillInstall.includes('json.load(response)["components"]["skill"]'));
+  assert.ok(skillInstall.includes('urlopen(skill["url"])'));
+  assert.ok(skillInstall.includes('hashlib.sha256(data).hexdigest() != skill["sha256"]'));
   assert.doesNotMatch(skillInstall, /releases\/skill\/kcm-skill-v\d+(?:\.\d+)+\.zip/, '安装文档应从注册表读取技能包地址，不写死版本化 URL');
   assertTransitionDownload(field('skill-download'), 'skill');
   assert.ok(cliHud.includes(cliAsset));

@@ -11,6 +11,7 @@ export function readComponentManifest(root, id) {
 function copyFile(source, destination) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.copyFileSync(source, destination);
+  fs.chmodSync(destination, 0o644);
 }
 
 function forceCrlf(file) {

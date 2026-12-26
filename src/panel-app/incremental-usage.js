@@ -495,6 +495,8 @@ export function createIncrementalUsageScanner(options = {}) {
       // 收集候选 wire 路径：活跃/未入索引会话的 agents 目录即时列出，新子代理目录不漏
       const candidates = new Map(); // wirePath -> { key, absPath, isSubagent }
       let agentsBrowseFailures = 0;
+      // 仅用成功列出的目录或明确的 404 清理旧桶，临时故障保留原值。
+      const listedAgents = new Set();
       const sidList = [...inspectIds];
       await mapLimit(sidList, LIST_CONCURRENCY, async (sid) => {
         const info = sessionDirsCache.get(sid);
@@ -503,10 +505,14 @@ export function createIncrementalUsageScanner(options = {}) {
         try {
           agents = await browseDirs(joinFsPath(info.absPath, 'agents'));
         } catch (error) {
-          if (error?.status === 404 || error?.status === 40409) return;
+          if (error?.status === 404 || error?.status === 40409) {
+            listedAgents.add(sid);
+            return;
+          }
           agentsBrowseFailures += 1;
           return;
         }
+        listedAgents.add(sid);
         for (const agent of agents) {
           const key = wirePathOf(info.wsName, sid, agent.name);
           candidates.set(key, {
@@ -516,6 +522,14 @@ export function createIncrementalUsageScanner(options = {}) {
           });
         }
       });
+
+      for (const key of Object.keys(nextFiles)) {
+        const parsed = parseWirePath(key);
+        if (!parsed || !listedAgents.has(parsed.sessionId)) continue;
+        const info = sessionDirsCache.get(parsed.sessionId);
+        if (info && key === wirePathOf(info.wsName, parsed.sessionId, parsed.agentName)
+            && !candidates.has(key)) delete nextFiles[key];
+      }
 
       const headResults = await mapLimit([...candidates.values()], HEAD_CONCURRENCY, async (cand) => {
         try {
@@ -596,7 +610,7 @@ export function createIncrementalUsageScanner(options = {}) {
       const daily = combineFileDaily(nextFiles);
       const hourly = combineFileHourly(nextFiles);
       const sessions = summarizeSessions(nextFiles);
-      if (!quick || nowMs - lastConfigAt >= CONFIG_REFRESH_MS) {
+      if (!lastConfigAt || nowMs - lastConfigAt >= CONFIG_REFRESH_MS) {
         secondaryModel = await readSecondaryModel(homeDir);
         lastConfigAt = nowMs;
       }
@@ -682,6 +696,7 @@ export function createIncrementalUsageScanner(options = {}) {
       if (turnTimer) clearTimeout(turnTimer);
       turnTimer = setTimeout(() => {
         turnTimer = null;
+        if (isHidden()) return;
         void trigger({ quick: true, reason: 'turn-end' });
       }, turnDelayMs);
       turnTimer.unref?.();
@@ -696,6 +711,7 @@ export function createIncrementalUsageScanner(options = {}) {
       if (focusTimer) return;
       focusTimer = setTimeout(() => {
         focusTimer = null;
+        if (isHidden()) return;
         void trigger({ quick: true, reason: 'focus' });
       }, Math.min(1_000, turnDelayMs));
       focusTimer.unref?.();

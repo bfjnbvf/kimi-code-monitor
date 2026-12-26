@@ -144,10 +144,21 @@ export function componentStatus(local, remote) {
   return comparison < 0 ? 'update' : comparison > 0 ? 'ahead' : 'up-to-date';
 }
 
+export function downloadOnly(id) {
+  return id === 'web' || id === 'cli';
+}
+
 export function decideComponents(registry, installed) {
   const result = {};
   for (const [id, remote] of Object.entries(registry.components)) {
     assertValidComponentId(id);
+    if (downloadOnly(id)) {
+      setOwn(result, id, {
+        status: 'download-only', local: null, remote: remote.version, enabled: null,
+        action: 'download', url: remote.url, sha256: remote.sha256
+      });
+      continue;
+    }
     const record = readOwn(installed?.components, id);
     const declined = record?.status === 'declined';
     const installedRecord = record && !declined ? record : null;

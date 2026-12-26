@@ -3,12 +3,12 @@
 使用 Kimi 官方 `status_line.command`，显示在原生终端输入框下方。支持 Kimi 2.2.0 起沿用此接口的版本；本机已验证 2.2.0 和 2.3.0。
 
 ```text
-● 回复中 DeepSeek V4.1 Flash 思考 high 按需询问    5h 21% ▉░░░ 7d 67% ██▋░    45.2tok/s 缓存 83%    输入 1.2k 输出 856    gabriel
+● 回复中 DeepSeek V4.1 Flash 思考 high 按需询问    5h 21% ▉░░░ 月 67% ██▋░    45.2tok/s 缓存 83%    输入 1.2k 输出 856    gabriel
 ```
 
 ## 安装（发行 zip）
 
-从仓库发行目录下载 [kcm-cli-v4.0.1.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kcm-cli-v4.0.1.zip) 与清单 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)，核对清单中 `releases/cli/kcm-cli-v4.0.1.zip` 对应行的 SHA-256（macOS：`shasum -a 256 kcm-cli-v4.0.1.zip`；Windows：`Get-FileHash .\kcm-cli-v4.0.1.zip -Algorithm SHA256`），解压后：
+从仓库发行目录下载 [kcm-cli-v4.0.2.zip](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/cli/kcm-cli-v4.0.2.zip) 与清单 [SHA256SUMS](https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/SHA256SUMS)，核对清单中 `releases/cli/kcm-cli-v4.0.2.zip` 对应行的 SHA-256（macOS：`shasum -a 256 kcm-cli-v4.0.2.zip`；Windows：`Get-FileHash .\kcm-cli-v4.0.2.zip -Algorithm SHA256`），解压后：
 
 ```bash
 node scripts/install-cli-hud.mjs --width 120
@@ -42,7 +42,7 @@ node scripts/install-cli-hud.mjs --uninstall
 ## 显示与数据
 
 - 模型和状态点位于最前，状态语义与网页面板一致：空闲与等待为灰色，主代理思考、回复与工具执行为蓝色，子代理为绿色，限流为琥珀色，离线与未授权为红色；任何轮次结束都回到灰色空闲，不再单独显示“已完成”绿色。60 列及以上时状态点后显示状态文字，窄终端只保留状态点。前台状态优先；只有空闲或限流中且后台仍有任务时，状态位才切换为蓝色的 `后台 N`。加粗的模型名与状态点同色联动，辅助信息为灰色，分支为紫色。安装命令强制开启颜色，避免 `NO_COLOR` 环境变量吞掉颜色。
-- `5h` 与 `7d` 分别按「标签、百分比、彩条」显示，百分比后保留 1 空格，正常宽度下彩条各 4 格，使用色块与八分格显示低占用。百分比与彩条共用状态色，随占用从绿色变为琥珀色、红色；未知数据保持灰色。两个额度始终保留，避免右侧截断遮住额度；空间不足时先收起其他模块。额度组内两个窗口间隔 1 空格，缓存与速度、输入与输出之间也各间隔 1 空格，其他组间 4 空格。速度与其他辅助信息使用同一种灰色。自定义行不重复显示 Context Window，原生第二行继续显示上下文数值。
+- `5h` 与 `月` 分别按「标签、百分比、彩条」显示，百分比后保留 1 空格，正常宽度下彩条各 4 格，使用色块与八分格显示低占用。百分比与彩条共用状态色，随占用从绿色变为琥珀色、红色；未知数据保持灰色。两个额度始终保留，避免右侧截断遮住额度；空间不足时先收起其他模块。额度组内两个窗口间隔 1 空格，缓存与速度、输入与输出之间也各间隔 1 空格，其他组间 4 空格。速度与其他辅助信息使用同一种灰色。自定义行不重复显示 Context Window，原生第二行继续显示上下文数值。
 - 模型、目录、分支和权限模式来自官方 stdin JSON。状态来自当前 `sessionId` 的主代理日志末尾，最多读取 512 KiB；不会选择其他终端的最新会话。
 - 后台任务数优先读取当前会话 `agents/*/tasks/*.json`，包含各代理的后台任务，兼容旧版会话根目录 `tasks/` 并去重；排除前台任务和已结束任务，主对话结束不清零。任务启动事件已离开日志尾部、或主日志不存在时仍能计数；没有任务快照的版本沿用 `task.started` / `task.terminated` 事件计数。不读取任务输出或展示命令。扫描预算 50ms，最多读取 512 个文件、每文件 64 KiB；读取不完整时状态位显示 `后台 N+`（至少 N 个）或 `后台 ?`，沿用前台状态优先和窄窗口布局。状态以 Kimi 保存的记录为准，异常退出遗留的 `running` 记录可能滞后，不能据此证明进程仍存活。
 - 思考强度显示在模型旁。官方输入若提供 `thinkingEffort` 则优先使用，否则读取当前会话的 `profile.bind`、`config.update`、`llm.request`。未建会话或未知时显示 `思考 --`，不把全局默认值当成当前会话的选择。
@@ -62,12 +62,12 @@ node scripts/install-cli-hud.mjs --uninstall
 | `model` | 模型名称 | 显示 |
 | `thinking` | 思考强度 | 显示 |
 | `permission` | 权限模式 | 显示 |
-| `quotaPair` | `5h 百分比彩条` + `7d 百分比彩条` | 显示 |
+| `quotaPair` | `5h 百分比彩条` + `月 百分比彩条` | 显示 |
 | `cache` | 缓存率 | 显示 |
 | `speed` | 生成速度（`xxtok/s`） | 显示 |
 | `input` / `output` | 末次输入 / 输出 token（不是整轮合计） | 显示 |
 | `project` | 当前目录名 | 显示 |
-| `quota5h` / `quotaWeek` | 独立 5 小时 / 本周额度，替代合并显示时使用 | 可选 |
+| `quota5h` / `quotaMonth` | 独立 5 小时 / 本月额度，替代合并显示时使用 | 可选 |
 | `duration` | `上轮{耗时}` | 可选 |
 | `branch` | Git 分支 | 可选 |
 | `quotaStatus` | 暂无、需登录、旧数据标记 | 可选 |
@@ -101,7 +101,7 @@ node scripts/verify-cli-hud.mjs --installed
 - 在 80 列 Kimi 2.3.0 原生终端确认当前宽度被识别：左右彩条、完整模型名、思考字段和询问模式同屏显示，右侧不再截断。未操作用户现有窗口进行拖动缩放。
 - 在专用原生测试会话中用 `/model` 的 session-only 选择验证 High → Max → High，HUD 随日志更新；也复现了无会话切换 Max 后全局默认仍为 High 的情况，并移除了读取全局默认的错误回退。
 - 精简版安装后，在 Kimi 2.3.0 原生终端确认彩色 HUD 加载；已安装命令带真实会话读取的独立检查 10/10 通过，241–269ms，保留原生 300ms 限制。
-- **尚未做真实订阅账号与额度验证：提交者没有 Kimi 订阅。** 额度解析和显示主要通过模拟响应测试；非订阅环境仅观察到官方接口 `200 {}` 和认证失败，不能证明付费账号的 5 小时/周额度、重置时间或实际消耗变化正确。
+- **尚未做真实订阅账号与额度验证：提交者没有 Kimi 订阅。** 额度解析和显示主要通过模拟响应测试；非订阅环境仅观察到官方接口 `200 {}` 和认证失败，不能证明付费账号的 5 小时/月额度、重置时间或实际消耗变化正确。
 - 提交前 Windows 全仓测试为 321 项：310 通过、9 失败、2 跳过。失败涉及未修改的桌面/Web 测试中的 Windows 路径、CRLF、符号链接和 rename 权限；不视作全仓 CI 通过。
 
 2026-11-06 后台任务快照读取（关联 [Issue #16](https://github.com/bfjnbvf/kimi-code-monitor/issues/16)）：

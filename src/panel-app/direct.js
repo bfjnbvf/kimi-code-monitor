@@ -1,3 +1,4 @@
+import { REFRESH, visibleInterval } from '../refresh.js';
 /**
  * 注入模式的直连数据源（桌面补丁 loader 注入桌面端页面时启用）
  *
@@ -20,14 +21,13 @@ import { createIncrementalUsageScanner } from './incremental-usage.js';
 import { createProtocol3Transcript, serverProtocolVersion, transcriptEvents } from '../transcript.js';
 
 export { normalizeKapOrigin } from './kap.js';
-import { panel } from '../content/panel-state.js';
+import { panel, quotaPollingWanted } from '../content/panel-state.js';
 import { classifyClientProvider } from '../providers.js';
 
 // 活跃度模型：与 KapClient 同口径——证据事件 20s 无更新判空闲
 const ACTIVITY_TTL_MS = 20_000;
-const STATUS_TICK_MS = 2_000;
-const QUOTA_INTERVAL_MS = 60_000;
-const FOCUS_POLL_MS = 1_000;
+const QUOTA_INTERVAL_MS = REFRESH.slow;
+const FOCUS_POLL_MS = REFRESH.fallback;
 const PROTOCOL_PROBE_MS = 500;
 const PROTOCOL_WATCHDOG_MS = 10_000;
 
@@ -80,7 +80,7 @@ export function startDirectMode() {
   // 所以事件流必须等源解析出来才连。
   let quotaPending = false;
   async function pollQuota() {
-    if (quotaPending) return;
+    if (quotaPending || document.hidden || !quotaPollingWanted()) return;
     quotaPending = true;
     try {
       const body = await fetchJson('/api/v1/oauth/usage');
@@ -131,7 +131,7 @@ export function startDirectMode() {
 
   async function pollExternal() {
     // 模块被收起时不抓（与额度轮询同策略：看不见就不打扰）
-    if (panel.widgetConfig.modules.external?.show === 'hidden') {
+    if (document.hidden || panel.widgetConfig.modules.external?.show === 'hidden') {
       setTimeout(pollExternal, EXTERNAL_INTERVAL_MS);
       return;
     }
@@ -141,7 +141,7 @@ export function startDirectMode() {
       for (const item of await fetchClientProviders()) {
         const id = typeof item?.id === 'string' ? item.id : '';
         const info = classifyClientProvider(item);
-        // 托管账号的额度在面板顶部（5h/本周）显示，外部账户里不重复列
+        // 托管账号的额度在面板顶部（5h/本月）显示，外部账户里不重复列
         if (info.kind === 'managed') continue;
         if (info.kind === 'unsupported') {
           unsupported.push({ id, host: info.host, reason: info.reason });
@@ -187,7 +187,6 @@ export function startDirectMode() {
 
   let focusedSid = '';
   let usageScanner = null;
-  let lastActiveAt = 0;
   let lastStatus = '';
 
   // 订阅游标：本页对每个会话已消费到的事件序号。重连/切回同一会话时带上它，
@@ -301,7 +300,7 @@ export function startDirectMode() {
   usageScanner.start();
 
   // 统一的 60s 慢数据心跳：额度与本地增量统计同一拍触发，顺带在整点后滚动 24h 窗口
-  setInterval(() => {
+  visibleInterval(() => {
     pollQuota();
     void usageScanner.heartbeat();
     if (!document.hidden) refreshDailyChart();
@@ -310,18 +309,25 @@ export function startDirectMode() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       refreshDailyChart();
-      void usageScanner.heartbeat({ force: true });
+      pollFocus();
+      usageScanner.requestFocusRefresh(focusedSid);
     }
   });
 
   pollFocus();
-  setInterval(pollFocus, FOCUS_POLL_MS);
+  visibleInterval(pollFocus, globalThis.navigation ? FOCUS_POLL_MS : REFRESH.clock);
+  globalThis.addEventListener?.('popstate', pollFocus);
+  globalThis.navigation?.addEventListener('currententrychange', pollFocus);
 
   /* ---------- 整体状态：活跃度模型（详见 KapClient 同口径注释） ---------- */
 
+  let idleTimer;
   function noteActivity() {
-    lastActiveAt = Date.now();
     setStatus('working');
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (lastStatus === 'working') setStatus('idle');
+    }, ACTIVITY_TTL_MS);
   }
 
   function setStatus(status) {
@@ -330,11 +336,7 @@ export function startDirectMode() {
     push({ v: 1, type: 'status', status });
   }
 
-  setInterval(() => {
-    if (lastStatus === 'working' && Date.now() - lastActiveAt > ACTIVITY_TTL_MS) {
-      setStatus('idle');
-    }
-  }, STATUS_TICK_MS);
+
 
   /* ---------- WS：事件流（协议与 KapClient/参考项目一致） ---------- */
   // （ws/retry/protocolVersion 已在焦点段声明，先于 pollFocus 首次调用——TDZ 防回归见上）

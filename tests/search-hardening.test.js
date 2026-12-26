@@ -12,7 +12,7 @@ import { JSDOM } from 'jsdom';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SEARCH_DIR = path.join(ROOT, 'components', 'search');
 const PYTHON = process.env.KCM_PYTHON || 'python3';
-const TOML_CHECK_PYTHON = ['/opt/homebrew/bin/python3.13', 'python3.13'].find((bin) =>
+const TOML_CHECK_PYTHON = [PYTHON, '/opt/homebrew/bin/python3.13', 'python3.13', 'python3'].find((bin) =>
   spawnSync(bin, ['-c', 'import tomllib'], { encoding: 'utf8' }).status === 0
 ) || '';
 const HAS_PYTHON = spawnSync(PYTHON, ['-c', "import sqlite3; db=sqlite3.connect(':memory:'); db.execute(\"CREATE VIRTUAL TABLE t USING fts5(text, tokenize='trigram')\")"], { encoding: 'utf8' }).status === 0;
@@ -1549,7 +1549,7 @@ print(json.dumps({'ok': True, 'saved': saved}))
 });
 
 
-test('round2 TOML：字符串内标记不误删、残缺块保守清理、precheck 精确识别、旧 command 原位修复（3.13 tomllib 自检）', { skip: TOML13_SKIP }, () => {
+test('round2 TOML：字符串内标记不误删、残缺块保守清理、precheck 精确识别、旧 command 原位修复（tomllib 自检）', { skip: TOML13_SKIP }, () => {
   const out = JSON.parse(runTomlPy(String.raw`
 import json, os, stat, sys, tomllib
 from pathlib import Path

@@ -195,7 +195,7 @@ function makeLocalDirHandle(bytes) {
       return {
         size: bytes.byteLength,
         lastModified: 1_700_000_000_000,
-        slice: (s, e) => ({ arrayBuffer: async () => bytes.slice(s, e).buffer })
+        slice: (s, e) => ({ arrayBuffer: async () => Uint8Array.from(bytes.slice(s, e)).buffer })
       };
     }
   };
@@ -985,4 +985,21 @@ test('2b: 原生（非 kcmTranscript）turn.step.timing 在 live 与 replay 分�
   assert.equal(panel.sessionSamples[0].ttft, 120);
   assert.equal(panel.metrics.outputTokens, 350);
   assert.equal(panel.metrics.inputTokens, 800);
+});
+
+test('审计：首次读取全部失败时回退目录', async (t) => {
+  const vs = createVirtualServer();
+  const now = Date.now();
+  vs.files.set(SESSIONS_DIR + '/wd_1/session_1/agents/main/wire.jsonl',
+    { bytes: usageRecord(now, 800, 200), mtime: now });
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = vs.fetchImpl;
+  const { mod, storage } = await loadBg(t);
+  await createServerHandleOrigin(mod);
+  await putDirectoryHandle(makeLocalDirHandle(Uint8Array.from(usageRecord(now, 10, 32))));
+  vs.state.failGetFile = true;
+  const result = await mod.refreshCliUsage({ force: true });
+  assert.equal(result.ok, true);
+  assert.equal(storage.data.get('kimiCliUsageState').sourceKey, 'handle');
 });

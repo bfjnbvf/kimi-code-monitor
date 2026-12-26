@@ -252,7 +252,17 @@ async function scanFile(file, previous, onBytesProcessed, isSubagent = false) {
       offset = 0;
     }
   }
+  // 文件头不变仍可能改写后半段。复核旧文件尾，定期完整核对中段。
+  if (offset > HEAD_HASH_BYTES) {
+    if (!previous.tailHash || previous.appends >= 64) {
+      offset = 0;
+    } else {
+      const tail = await file.slice(offset - HEAD_HASH_BYTES, offset).arrayBuffer();
+      if (hashHeadBytes(new Uint8Array(tail)) !== previous.tailHash) offset = 0;
+    }
+  }
   const canAppend = offset > 0;
+  let tailHash = null;
   const daily = canAppend && previous.daily && typeof previous.daily === 'object'
     ? structuredClone(previous.daily)
     : {};
@@ -281,6 +291,12 @@ async function scanFile(file, previous, onBytesProcessed, isSubagent = false) {
     const complete = bytes.subarray(0, newline + 1);
     usageRecords += parseUsageLines(new TextDecoder().decode(complete), daily, hourly, isSubagent, meta);
     offset += complete.byteLength;
+    if (offset === file.size && offset > HEAD_HASH_BYTES) {
+      const tail = complete.byteLength >= HEAD_HASH_BYTES
+        ? complete.subarray(-HEAD_HASH_BYTES)
+        : new Uint8Array(await file.slice(offset - HEAD_HASH_BYTES, offset).arrayBuffer());
+      tailHash = hashHeadBytes(tail);
+    }
     onBytesProcessed?.(complete.byteLength);
   }
 
@@ -289,6 +305,8 @@ async function scanFile(file, previous, onBytesProcessed, isSubagent = false) {
     lastModified: file.lastModified,
     offset,
     headHash,
+    tailHash,
+    appends: canAppend ? (previous.appends || 0) + 1 : 0,
     usageRecords,
     daily: KimiMetrics.pruneDailyUsage(daily),
     hourly: KimiMetrics.pruneHourlyUsage(hourly),

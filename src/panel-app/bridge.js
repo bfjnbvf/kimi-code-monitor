@@ -1,3 +1,4 @@
+import { REFRESH, visibleInterval } from '../refresh.js';
 /**
  * 面板数据总线（window.__kcm.push 队列 + 消息分发）
  *
@@ -5,7 +6,7 @@
  * - direct.js：kap-server 的 WS 事件、REST 轮询与外部账户直连抓取（本文件同目录）；
  * - loader.js：usage-daily.js / wallet.js 落盘快照（安装器预填 + 技能刷新）。
  * msg 形如 { v: 1, type, ... }：
- *   - { type: 'quota', quota: { limit5h: { usedRatio, resetAt }, limit7d: { ... } } }
+ *   - { type: 'quota', quota: { limit5h: { usedRatio, resetAt }, monthTotal: { ... } } }
  *     usedRatio 是 0~1 用量比（×100 后进 updateProgress）；resetAt 为 ISO 时间
  *     （parseResetTime 后进 updateResetText）。可选 wallet 字段透传 updateBalance。
  *   - { type: 'event', event }：kap-server 的 WS 消息（type/payload/agent_id…），
@@ -38,8 +39,7 @@ import {
   usageHourKey
 } from '../metrics.js';
 import { stepEventKey } from '../transcript.js';
-import { monthlyTotalQuota, weeklyQuota } from '../quota-plans.js';
-import { setWeeklyQuotaAvailable } from '../content/widget-structure.js';
+import { monthlyTotalQuota } from '../quota-plans.js';
 import { noteStepUsage, mergeDaily, hasAccumulated, accumulatedRevision } from './accumulate.js';
 import { summarizeStatus, STATUS_LONG } from './status-copy.js';
 import { t } from '../i18n.js';
@@ -421,13 +421,13 @@ function handleEvent(message) {
 let liveBalanceAt = 0;
 
 const QUOTA_USAGE_KEYS = [
-  'limit5h', 'limit_5h', '5h', 'limit7d', 'limit_7d', 'limitWeek', 'week', 'usage',
+  'limit5h', 'limit_5h', '5h',
   'monthTotal', 'limit_month_total', 'monthCode', 'limit_month_code'
 ];
 
 function handleQuota(msg) {
   const quota = msg.quota || {};
-  // loader 的 wallet.js 快照只带 quota.wallet：不动额度窗口与周卡显隐，避免周期清成 --。
+  // loader 的 wallet.js 快照只带 quota.wallet：不动额度窗口，避免周期清成 --。
   if (QUOTA_USAGE_KEYS.some((key) => key in quota)) {
     const hasFiveHourKey = 'limit5h' in quota || 'limit_5h' in quota || '5h' in quota;
     const fiveHour = quota.limit5h || quota.limit_5h || quota['5h'];
@@ -442,12 +442,6 @@ function handleQuota(msg) {
       }
     } else if (hasFiveHourKey) {
       clearProgress('5h');
-    }
-    const week = weeklyQuota(quota);
-    setWeeklyQuotaAvailable(Boolean(week));
-    if (week) {
-      updateProgress('week', week.usedRatio * 100);
-      updateResetText('week', parseResetTime(week.resetAt));
     }
     panel.lastMonthQuota = monthlyTotalQuota(quota);
     renderMonthlyQuota();
@@ -957,5 +951,5 @@ function tickStatusSentence() {
 
 export function installStatusTicker() {
   tickStatusSentence();
-  setInterval(tickStatusSentence, 1_000);
+  visibleInterval(tickStatusSentence, REFRESH.settle);
 }

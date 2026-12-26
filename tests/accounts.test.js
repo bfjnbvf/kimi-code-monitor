@@ -291,7 +291,7 @@ test('账户操作：切换、移除（自动切换/清空回未授权/预警清
         [makeAccount('acc-a', '账户 1', makeToken('a')), makeAccount('acc-b', '账户 2', makeToken('b'))],
         'acc-a'
       ),
-      quotaAlertState: { 'acc-a': { week: { level: 80 } }, 'acc-b': { week: { level: 80 } } }
+      quotaAlertState: { 'acc-a': { month: { level: 80 } }, 'acc-b': { month: { level: 80 } } }
     }
   });
 
@@ -466,13 +466,13 @@ test('缓存与预警按账户隔离：allowStale 命中旧缓存，同一阈值
 
   // 额度预警状态按账户隔离，同一阈值各账户各通知一次；同账户重复越级不重复通知
   const alerting = await loadBackground();
-  await alerting.run(`evaluateQuotaAlerts({ usage: { limit: 100, used: 85 } }, 'acc-a')`);
-  await alerting.run(`evaluateQuotaAlerts({ usage: { limit: 100, used: 85 } }, 'acc-b')`);
+  await alerting.run(`evaluateQuotaAlerts({ monthTotal: { usedRatio: 0.85 } }, 'acc-a')`);
+  await alerting.run(`evaluateQuotaAlerts({ monthTotal: { usedRatio: 0.85 } }, 'acc-b')`);
   assert.equal(alerting.notifications.length, 2);
-  await alerting.run(`evaluateQuotaAlerts({ usage: { limit: 100, used: 86 } }, 'acc-a')`);
+  await alerting.run(`evaluateQuotaAlerts({ monthTotal: { usedRatio: 0.86 } }, 'acc-a')`);
   assert.equal(alerting.notifications.length, 2);
-  assert.equal(alerting.local.quotaAlertState['acc-a'].week.notified80, true);
-  assert.equal(alerting.local.quotaAlertState['acc-b'].week.notified80, true);
+  assert.equal(alerting.local.quotaAlertState['acc-a'].month.notified80, true);
+  assert.equal(alerting.local.quotaAlertState['acc-b'].month.notified80, true);
 });
 
 test('并发切换与移除不会复活已删除账户', async () => {
@@ -494,12 +494,12 @@ test('并发切换与移除不会复活已删除账户', async () => {
 test('额度历史快照按账户隔离', async () => {
   const app = await loadBackground();
   await Promise.all([
-    app.run(`recordQuotaSnapshot({ usage: { limit: 100, used: 10 } }, 'acc-a')`),
-    app.run(`recordQuotaSnapshot({ usage: { limit: 100, used: 90 } }, 'acc-b')`)
+    app.run(`recordQuotaSnapshot({ monthTotal: { usedRatio: 0.1 } }, 'acc-a')`),
+    app.run(`recordQuotaSnapshot({ monthTotal: { usedRatio: 0.9 } }, 'acc-b')`)
   ]);
   const day = Object.keys(app.local.quotaSnapshots['acc-a'])[0];
-  assert.equal(app.local.quotaSnapshots['acc-a'][day].week, 10);
-  assert.equal(app.local.quotaSnapshots['acc-b'][day].week, 90);
+  assert.equal(app.local.quotaSnapshots['acc-a'][day].month, 10);
+  assert.equal(app.local.quotaSnapshots['acc-b'][day].month, 90);
 });
 
 test('切换账户后丢弃旧账户的迟到额度响应', async () => {

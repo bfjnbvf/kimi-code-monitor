@@ -408,3 +408,27 @@ test('bridge：增量扫描接管后直接覆盖 daily/hourly 且忽略后续旧
     dom.window.close();
   }
 });
+
+test('审计：已删除子代理从统计中扣除', async () => {
+  const env = createFakeKap();
+  env.putWire('wd_a', 'session_1', 'main', usageLine(100, 10));
+  env.putWire('wd_a', 'session_1', 'agent-1', usageLine(500, 20));
+  const s = makeScanner(env);
+  await s.refresh({ quick: false });
+  const dir = HOME + '/sessions/wd_a/session_1/agents/agent-1';
+  env.dirs.delete(dir);
+  env.files.delete(dir + '/wire.jsonl');
+  await s.refresh({ quick: false });
+  assert.equal(s.results.at(-1).daily[TODAY].input, 100);
+});
+
+test('审计：同头增长文件发生改写', async () => {
+  const env = createFakeKap();
+  const prefix = usageLine(1, 1).repeat(40);
+  env.putWire('wd_a', 'session_1', 'main', prefix + usageLine(900, 1));
+  const s = makeScanner(env);
+  await s.refresh({ quick: false });
+  env.putWire('wd_a', 'session_1', 'main', prefix + usageLine(100, 1) + usageLine(200, 1));
+  await s.refresh({ quick: false });
+  assert.equal(s.results.at(-1).daily[TODAY].input, 340);
+});

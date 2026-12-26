@@ -40,7 +40,7 @@ panel.standaloneMode = true;
 // - 隐藏区：标题行 / 上轮耗时（整行）/ 代理 / 消耗图表（要图表拖出即可）
 // 首次启动写入 storage 后，长按编辑/拖拽/≡ 菜单照常持久化生效。
 const PANEL_WIDGET_CONFIG = {
-  version: 5,
+  version: 6,
   modules: {
     header: { show: 'hidden', span: 2, stat: 'balance', dataLink: 'subscription' },
     input: { show: 'full', span: 1 },
@@ -49,7 +49,6 @@ const PANEL_WIDGET_CONFIG = {
     speed: { show: 'full', span: 1 },
     duration: { show: 'hidden', span: 2 },
     quota5h: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
-    quotaWeek: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
     quotaMonth: { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' },
     usageChart: { show: 'hidden', span: 2, chartRange: 'week' },
     pet: { show: 'mini', span: 2, stat: 'daily', sidebarTidy: false, ballLink: 'subscription' },
@@ -57,7 +56,7 @@ const PANEL_WIDGET_CONFIG = {
     external: { show: 'full', span: 2, hiddenAccounts: [] }
   },
   orderFull: ['external', 'output', 'cache', 'input', 'speed'],
-  orderMini: ['pet', 'quota5h', 'quotaWeek', 'quotaMonth'],
+  orderMini: ['pet', 'quota5h', 'quotaMonth'],
   orderHidden: ['header', 'duration', 'agents', 'usageChart']
 };
 
@@ -115,7 +114,7 @@ mountWidget(host);
 initCacheHint();
 window.addEventListener('pagehide', disposeCacheHint, { once: true });
 
-// 语言跟随 kimi-locale；loader 的看门狗每秒调用，变化时只重建面板结构。
+// 语言跟随 kimi-locale；loader 的看门狗定期调用，变化时只重建面板结构。
 // 缺省时保持 i18n 模块默认的中文，不跟系统语言走
 window.__kcmSyncLocale = () => {
   try {

@@ -4,6 +4,7 @@
 // web / cli 为手动下载目标（不进 registry.json）；panel/pet/preview/search/skill 只更新 registry 对应一项。
 // 过渡期约束：绝不修改 skill/MAINTENANCE.md 桥接字段、绝不触碰未升版组件 zip 与注册表条目。
 import fs from 'node:fs';
+import { writeCatalogs } from './lib/catalogs.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -235,13 +236,13 @@ function updateRegistryEntry(root, target, zipPath, version) {
 async function buildTargetZips(root, target, version, workDir) {
   const zipPaths = [];
   if (target === 'web') {
-    const out = path.join(root, 'releases', 'web', `kcm-web-v${version}.zip`);
+    const out = path.join(workDir, 'releases', 'web', `kcm-web-v${version}.zip`);
     await packWeb({ root, build: true, outFile: out, updateChecksums: false });
     zipPaths.push(out);
     return zipPaths;
   }
   if (target === 'cli') {
-    const out = path.join(root, 'releases', 'cli', `kcm-cli-v${version}.zip`);
+    const out = path.join(workDir, 'releases', 'cli', `kcm-cli-v${version}.zip`);
     await packCliHud({ root, outFile: out, updateChecksums: false });
     zipPaths.push(out);
     return zipPaths;
@@ -250,7 +251,7 @@ async function buildTargetZips(root, target, version, workDir) {
     // 面板只打一个两用包：install.sh 供手动补丁，component.json/adapter.mjs 供注册表技能
     const panelStage = path.join(workDir, 'panel');
     await stagePanel({ root, destination: panelStage });
-    const panelZip = path.join(root, 'releases', 'panel', `kcm-panel-v${version}.zip`);
+    const panelZip = path.join(workDir, 'releases', 'panel', `kcm-panel-v${version}.zip`);
     fs.mkdirSync(path.dirname(panelZip), { recursive: true });
     zipDirectory(panelStage, panelZip);
     zipPaths.push(panelZip);
@@ -260,23 +261,23 @@ async function buildTargetZips(root, target, version, workDir) {
   const stage = path.join(workDir, target);
   let zipPath;
   if (target === 'skill') {
-    const packed = await packSkill({ root, componentOnly: true, updateChecksums: false });
+    const packed = await packSkill({ root, releasesDir: path.join(workDir, 'releases'), componentOnly: true, updateChecksums: false });
     zipPath = packed.componentZip;
     zipPaths.push(zipPath);
   } else if (target === 'pet') {
     await stagePet({ root, destination: stage });
-    zipPath = path.join(root, 'releases', 'pet', `kcm-pet-v${version}.zip`);
+    zipPath = path.join(workDir, 'releases', 'pet', `kcm-pet-v${version}.zip`);
     zipDirectory(stage, zipPath);
     zipPaths.push(zipPath);
   } else if (target === 'preview') {
     const previewArtifact = await ensurePreviewBuilt({ root });
     await stagePreview({ root, destination: stage, previewArtifact });
-    zipPath = path.join(root, 'releases', 'preview', `kcm-preview-v${version}.zip`);
+    zipPath = path.join(workDir, 'releases', 'preview', `kcm-preview-v${version}.zip`);
     zipDirectory(stage, zipPath);
     zipPaths.push(zipPath);
   } else if (target === 'search') {
     await stageSearch({ root, destination: stage });
-    zipPath = path.join(root, 'releases', 'search', `kcm-search-v${version}.zip`);
+    zipPath = path.join(workDir, 'releases', 'search', `kcm-search-v${version}.zip`);
     zipDirectory(stage, zipPath);
     zipPaths.push(zipPath);
   }
@@ -453,7 +454,7 @@ export async function runRelease({
   const textFiles = [
     path.join(absoluteRoot, 'components', target, 'component.json'),
     changelogPath(absoluteRoot, target),
-    path.join(absoluteRoot, 'releases', 'registry.json'),
+    ...['registry.json', 'skill.json', 'components.json'].map(name => path.join(absoluteRoot, 'releases', name)),
     path.join(absoluteRoot, 'releases', 'SHA256SUMS'),
     path.join(absoluteRoot, 'README.md'),
     path.join(absoluteRoot, 'README.en.md'),
@@ -484,13 +485,17 @@ export async function runRelease({
     const docsUpdated = [];
     updateDocsForTarget(absoluteRoot, target, nextVersion, { docsUpdated });
 
-    const builtZips = await buildTargetZips(absoluteRoot, target, nextVersion, workDir);
-    await verifyBuiltZips(absoluteRoot, target, nextVersion, builtZips, workDir);
+    const staged = await buildTargetZips(absoluteRoot, target, nextVersion, workDir);
+    await verifyBuiltZips(absoluteRoot, target, nextVersion, staged, workDir);
+    const builtZips = zipPaths;
+    fs.mkdirSync(path.dirname(builtZips[0]), { recursive: true });
+    fs.copyFileSync(staged[0], builtZips[0]);
 
     // web / cli 为手动下载包，不写 registry.json；其余注册表组件只更新自己那一项
     if (COMPONENT_TARGETS.includes(target)) {
       updateRegistryEntry(absoluteRoot, target, builtZips[0], nextVersion);
     }
+    writeCatalogs(absoluteRoot);
     updateReleasesSha256Sums({ root: absoluteRoot, scope: scopeForTarget(target) });
     verifyReleasesSha256Sums({ root: absoluteRoot });
 
@@ -541,7 +546,7 @@ function printHelp() {
   console.log(`用法：npm run release -- <target> [--bump patch|minor|major | --version x.y.z] [--note 文本]... [--allow-same] [--install-local] [--dry-run]
 目标：${TARGETS.join(' | ')}
   所有目标统一读 components/<id>/component.json 版本源、写 components/<id>/CHANGELOG.md、产 releases/<id>/kcm-<id>-v<版本>.zip。
-  panel 只产一个两用包（手动补丁 install.sh 与注册表共用）；web / cli 为手动下载包（不进 registry，只更新文档链接与哈希清单）。
+  panel 只产一个两用包（手动补丁 install.sh 与注册表共用）；web / cli 为手动下载包（仅在 components.json 提供下载）。
   汇总公告 Release 请用：npm run announce -- [--publish]（编号取面板版本，重号不发）。
 示例：
   npm run release -- pet --bump patch --note "修复素材列表刷新"
@@ -563,7 +568,7 @@ if (isMainModule(import.meta.url)) {
         console.log('dry-run：未写入或修改任何文件。');
       } else {
       for (const file of result.zipPaths) console.log(`  ${path.relative(process.cwd(), file)}`);
-      console.log(`已同步 components/${result.target}/CHANGELOG.md、${COMPONENT_TARGETS.includes(result.target) ? 'registry.json（仅目标项）' : '文档直链（不进 registry）'} 与 releases/SHA256SUMS（仅目标目录）。未修改 skill/MAINTENANCE.md。`);
+      console.log(`已同步 components/${result.target}/CHANGELOG.md、${COMPONENT_TARGETS.includes(result.target) ? 'registry.json（仅目标项）' : 'components.json 与文档直链'} 与 releases/SHA256SUMS（仅目标目录）。未修改 skill/MAINTENANCE.md。`);
       if (result.installSummary) console.log(`本地实测：${result.installSummary}`);
         console.log('尚未执行 git 提交或 GitHub Release；确认无误后手动提交并推送 main 即可通过仓库直链生效。');
       }

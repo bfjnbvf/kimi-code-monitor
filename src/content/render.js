@@ -37,8 +37,8 @@ const CHART_RANGE_DAYS = { day: 1, week: 7, month: 30 };
 // 存原始键，渲染时 t()——模块加载期 t() 会被当时语言冻结，切换语言后不更新
 const CHART_RANGE_LABELS = { day: '24h消耗', week: '7d消耗', month: '30d消耗' };
 
-// 窗口时长：5h 与 API 的 window.duration=300（分钟）一致；本周按 7 天
-const QUOTA_WINDOW_MS = { '5h': 300 * 60_000, week: 7 * 24 * 3_600_000 };
+// 窗口时长：5h 与 API 的 window.duration=300（分钟）一致
+const QUOTA_WINDOW_MS = { '5h': 300 * 60_000 };
 // 月度周期按 expireTime 回退一个日历月动态计算（28~31 天随月份变化，不写死 30 天）
 function paceWindowMs(prefix, resetMs) {
   if (prefix === 'month' && Number.isFinite(resetMs)) {
@@ -48,7 +48,7 @@ function paceWindowMs(prefix, resetMs) {
   }
   return QUOTA_WINDOW_MS[prefix];
 }
-const PACE_MODULE_IDS = { '5h': 'quota5h', week: 'quotaWeek', month: 'quotaMonth' };
+const PACE_MODULE_IDS = { '5h': 'quota5h', month: 'quotaMonth' };
 
 // 本地引用稳定身份的共享状态（数组/对象在页面生命周期内不会被整体替换）
 const {
@@ -169,7 +169,7 @@ export function updatePerfDisplay() {
     panel.els.speedVal.title = hint;
     panel.els.speedVal.setAttribute('aria-label', `${panel.els.speedVal.textContent}，${hint}`);
   }
-  const stepTtft = latest?.ttft || 0;
+  const stepTtft = latest?.ttft;
   const speedUseTtft = (panel.widgetConfig.modules.speed?.durationFormat || 'ttft') !== 'total';
   if (panel.els.durationSub && panel.els.durationVal) {
     const subValue = speedUseTtft ? stepTtft : metrics.lastDuration;
@@ -177,8 +177,8 @@ export function updatePerfDisplay() {
     if (panel.els.durationWord && panel.els.durationWord.textContent !== subWord) {
       panel.els.durationWord.textContent = subWord;
     }
-    if (subValue > 0) {
-      panel.els.durationVal.textContent = fmtDuration(subValue);
+    if (subValue > 0 || (speedUseTtft && subValue === 0)) {
+      panel.els.durationVal.textContent = subValue === 0 ? '0ms' : fmtDuration(subValue);
       panel.els.durationSub.hidden = false;
     } else {
       panel.els.durationSub.hidden = true;

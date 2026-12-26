@@ -342,7 +342,7 @@ def process_argv(pid):
     return None
 
 
-def _command_tokens(command):
+def command_tokens(command):
     if isinstance(command, (list, tuple)):
         return [str(item) for item in command] or None
     if isinstance(command, int) and not isinstance(command, bool):
@@ -357,7 +357,7 @@ def _command_tokens(command):
 def is_our_instance_process(command, script_path, markers):
     if not command or not script_path:
         return False
-    tokens = _command_tokens(command)
+    tokens = command_tokens(command)
     if not tokens:
         return False
     args = _script_args(tokens, script_path)
@@ -391,7 +391,7 @@ def find_instance_pids(script_paths, markers, commands=None, exclude_pid=None):
     for pid, command in commands.items():
         if pid == exclude:
             continue
-        target = pid if live_scan else command
+        target = command_tokens(pid) if live_scan else command
         for script in script_paths:
             if is_our_instance_process(target, script, markers):
                 found.add(int(pid))

@@ -8,6 +8,7 @@ import {
   assertValidComponentId,
   compareVersions,
   decideComponents,
+  downloadOnly,
   extractPackage,
   getComponent,
   installedPath,
@@ -24,7 +25,7 @@ import { findClientApp, distDirOf, readPanelVersion } from '../../src/client-app
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(SCRIPT_DIR, '..');
 const REPO_ROOT = path.resolve(SKILL_ROOT, '..');
-const REGISTRY_URL = 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json';
+const RELEASE_BASE = 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/';
 const DEFAULT_ADAPTER_TIMEOUT_MS = 120_000;
 const FETCH_TIMEOUT_MS = 30_000;
 // 一次性兼容代码：旧版（没有 installed.json）宠物没有组件版本号，迁移时先记为 1.0.0。
@@ -126,9 +127,37 @@ export async function fetchBytes(url, limit = 512 * 1024 * 1024) {
   }
 }
 
-async function loadRegistry() {
+export async function loadRegistry(id = '') {
   if (process.env.KCM_REGISTRY_FILE) return parseRegistry(fs.readFileSync(process.env.KCM_REGISTRY_FILE, 'utf8'));
-  return parseRegistry(new TextDecoder().decode(await fetchBytes(REGISTRY_URL, 2 * 1024 * 1024)));
+  const read = async name => JSON.parse(new TextDecoder().decode(
+    await fetchBytes(RELEASE_BASE + name, 2 * 1024 * 1024)
+  ));
+  if (id === 'skill') return validateCatalog(await read('skill.json'), true);
+  if (id) return validateCatalog(await read('components.json'), false);
+  const [registry, skill] = await Promise.all([read('components.json'), read('skill.json')]);
+  return mergeCatalogs(registry, skill);
+}
+
+function validateCatalog(registry, skillOnly) {
+  parseRegistry(registry);
+  if (registry.repo !== 'https://github.com/bfjnbvf/kimi-code-monitor'
+      || Boolean(registry.components.skill) !== skillOnly
+      || (skillOnly && Object.keys(registry.components).length !== 1)) {
+    throw new Error('技能描述与组件注册表不匹配');
+  }
+  if (skillOnly) return registry;
+  for (const [id, item] of Object.entries(registry.components)) {
+    if (item.installMode !== (downloadOnly(id) ? 'download-only' : 'managed')) {
+      throw new Error(`${id} 安装方式不匹配`);
+    }
+  }
+  return registry;
+}
+
+export function mergeCatalogs(registry, skill) {
+  validateCatalog(registry, false);
+  validateCatalog(skill, true);
+  return parseRegistry({ ...registry, components: { skill: skill.components.skill, ...registry.components } });
 }
 
 function adapterManifest(dir) {
@@ -331,7 +360,12 @@ export function migrateInstalled(home = '', app = '') {
   const file = installedPath(home);
   if (fs.existsSync(file)) {
     const current = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return current.schemaVersion === 1 ? migrateV1Installed(file, home) : readInstalled(home);
+    const installed = current.schemaVersion === 1 ? migrateV1Installed(file, home) : readInstalled(home);
+    if (!installed.components.skill && fs.existsSync(path.join(SKILL_ROOT, 'component.json'))) {
+      installed.components.skill = { version: localSkillVersion(), status: 'enabled' };
+      writeInstalled(installed, home);
+    }
+    return installed;
   }
   const installed = { schemaVersion: 2, components: { skill: { version: localSkillVersion(), status: 'enabled' } } };
   const root = findClientApp({ app });
@@ -504,8 +538,9 @@ function swapAdapterCache(id, staging, work, fsImpl) {
 }
 
 export async function installComponent(id, app, { fsImpl = fs } = {}) {
+  if (downloadOnly(id)) throw new Error(id + ' 仅供下载');
   assertValidComponentId(id);
-  const registry = await loadRegistry();
+  const registry = await loadRegistry(id);
   const remote = getComponent(registry.components, id);
   if (!remote) throw new Error(`注册表中不存在组件：${id}`);
   const installed = migrateInstalled('', app);
@@ -573,8 +608,9 @@ export async function installComponent(id, app, { fsImpl = fs } = {}) {
 }
 
 export async function updateComponent(id, app, { fsImpl = fs } = {}) {
+  if (downloadOnly(id)) throw new Error(id + ' 仅供下载');
   assertValidComponentId(id);
-  const registry = await loadRegistry();
+  const registry = await loadRegistry(id);
   const remote = getComponent(registry.components, id);
   if (!remote) throw new Error(`注册表中不存在组件：${id}`);
   const installed = migrateInstalled('', app);
@@ -672,7 +708,7 @@ function skillLifecycle(action) {
 // 一次性兼容代码：旧版迁移产生的面板/宠物没有本地缓存适配器。执行 enable/disable/uninstall 等操作时，
 // 临时从注册表下载组件包并解压适配器执行，不修改已安装程序。后续版本删除旧版迁移逻辑时一并删除。
 async function temporaryAdapter(id) {
-  const registry = await loadRegistry();
+  const registry = await loadRegistry(id);
   const remote = getComponent(registry.components, id);
   if (!remote) throw new Error(`注册表中不存在组件：${id}`);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), `kcm-adapter-${id}-`));
@@ -920,6 +956,10 @@ async function lifecycle(action, id, app) {
 function printStatus(result) {
   const statusText = { 'not-installed': '未安装', declined: '已拒绝', 'up-to-date': '已是最新', update: '可更新', ahead: '本地领先' };
   for (const [id, item] of Object.entries(result.components)) {
+    if (downloadOnly(id)) {
+      console.log(`${id}  手动安装，远端 ${item.remote}，使用 download ${id} 下载`);
+      continue;
+    }
     const enabled = item.enabled === null ? '—' : item.enabled ? '开启' : '关闭';
     console.log(`${id}\t${statusText[item.status] || item.status}\t本地 ${item.local || '未安装'}\t远端 ${item.remote}\t${enabled}`);
     if (item.actual && !item.ok) console.log(`  实际状态异常：${item.actual.error || '需要修复'}`);
@@ -964,6 +1004,26 @@ function reexecUpdatedSkill(args, remainingUpdates) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.action === 'download') {
+    if (!downloadOnly(args.id)) throw new Error('download 仅支持 web 或 cli');
+    const registry = await loadRegistry(args.all ? '' : args.id);
+    const bytes = await downloadPackage(registry, args.id);
+    const remote = registry.components[args.id];
+    if (sha256(bytes) !== remote.sha256) throw new Error('下载包 SHA-256 不匹配');
+    const folder = path.join(os.homedir(), 'Downloads');
+    fs.mkdirSync(folder, { recursive: true });
+    const file = path.join(folder, `kcm-${args.id}-v${remote.version}.zip`);
+    try {
+      fs.writeFileSync(file, bytes, { flag: 'wx' });
+    } catch (error) {
+      if (error.code !== 'EEXIST' || sha256(fs.readFileSync(file)) !== remote.sha256) throw error;
+    }
+    console.log(JSON.stringify({ ok: true, id: args.id, file, version: remote.version, manual: true }, null, 2));
+    return;
+  }
+  if (downloadOnly(args.id) && !['status', 'list'].includes(args.action)) {
+    throw new Error(`${args.id} 仅供手动安装，请使用 download ${args.id}`);
+  }
   if (args.action === 'migrate') {
     const result = migrateInstalled('', args.app);
     console.log(JSON.stringify({ ok: true, file: installedPath(), ...result }, null, 2));
@@ -976,7 +1036,7 @@ async function main() {
     if (!args.id) throw new Error('请指定要暂不安装的插件 ID');
     const installed = migrateInstalled('', args.app);
     if (installedRecord(installed, args.id)) throw new Error(`组件 ${args.id} 已安装，无需记录为已拒绝`);
-    const registry = await loadRegistry();
+    const registry = await loadRegistry(args.all ? '' : args.id);
     const remote = getComponent(registry.components, args.id);
     if (!remote) throw new Error(`注册表中不存在组件：${args.id}`);
     updateInstalledRecord(args.id, () => ({ version: remote.version, status: 'declined' }));
@@ -992,7 +1052,7 @@ async function main() {
     if (args.action === 'update' && args.id && !installedRecord(installed, args.id)) {
       throw new Error(`组件 ${args.id} 尚未安装，请使用 install 安装`);
     }
-    const registry = await loadRegistry();
+    const registry = await loadRegistry(args.all ? '' : args.id);
     if (args.action === 'update' && args.id && !args.all) {
       const local = installedRecord(installed, args.id);
       const remote = getComponent(registry.components, args.id);
@@ -1013,6 +1073,7 @@ async function main() {
     }
     const ids = args.all
       ? Object.keys(installed.components).filter((id) => {
+        if (downloadOnly(id)) return false;
         const remote = getComponent(registry.components, id);
         const local = installedRecord(installed, id);
         return Boolean(remote && local && compareVersions(local.version, remote.version) < 0);
@@ -1048,7 +1109,7 @@ async function main() {
   if (args.action === 'repair' && args.all) {
     const installedAll = migrateInstalled('', args.app);
     const repairIds = Object.keys(installedAll.components).filter((id) => {
-      if (id === 'skill') return false;
+      if (id === 'skill' || downloadOnly(id)) return false;
       const record = installedRecord(installedAll, id);
       return Boolean(record && record.status !== 'declined');
     });
@@ -1097,6 +1158,7 @@ async function main() {
   }
   const components = decideComponents(registry, installed);
   for (const id of Object.keys(components)) {
+    if (downloadOnly(id)) continue;
     const record = installedRecord(installed, id);
     if (record) {
       components[id] = { ...components[id], ...inspect(id, args.app, '', components[id].local), registered: true };

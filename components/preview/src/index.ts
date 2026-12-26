@@ -735,7 +735,7 @@ function scan() {
 }
 
 function scheduleScan() {
-  if (scheduled) return;
+  if (scheduled || document.hidden) return;
   scheduled = true;
   requestAnimationFrame(scan);
 }
@@ -777,8 +777,10 @@ if (!injectionFlag.__kfpInjected) {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ["class", "style", "title"],
+    characterData: true,
+    attributeFilter: ["class", "style", "title", "lang"],
   });
-  window.setInterval(scheduleScan, 1000);
+  document.addEventListener("visibilitychange", scheduleScan);
+  window.addEventListener("languagechange", scheduleScan);
   scheduleScan();
 }

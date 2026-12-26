@@ -30,14 +30,13 @@ import { start as startWalkthrough } from './walkthrough.js';
 import { t } from '../i18n.js';
 
 export const MINI_STORAGE_KEY = 'kimi-statusbar.mini';
-export const WEEK_QUOTA_STORAGE_KEY = 'kimi-statusbar.has-week-quota';
 export const ONBOARDED_STORAGE_KEY = 'kimi-statusbar.onboarded';
 export const CONFIG_STORAGE_KEY = 'kimi-statusbar.config';
 
 const MODULE_LABELS = {
   header: '标题行',
   input: '输入', cache: '缓存命中', output: '输出', speed: '速度', duration: '上轮耗时',
-  quota5h: '5h 额度', quotaWeek: '本周额度', quotaMonth: '本月额度', usageChart: '消耗量', pet: '宠物', agents: '子代理',
+  quota5h: '5h 额度', quotaMonth: '本月额度', usageChart: '消耗量', pet: '宠物', agents: '子代理',
   external: '外部账户'
 };
 
@@ -112,7 +111,6 @@ const MODULE_HTML = {
     </div>
     <svg class="ksb-spark ksb-spark-duration" id="ksb-duration-spark" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>`,
   quota5h: () => quotaModuleHTML('5h', '5h'),
-  quotaWeek: () => quotaModuleHTML('week', t('本周')),
   quotaMonth: () => quotaModuleHTML('month', t('本月')),
   pet: () => `
     <div class="ksb-pet">
@@ -266,35 +264,6 @@ function renderRegions(widget) {
   for (const id of panel.widgetConfig.orderMini) mini.append(buildModule(id));
 }
 
-export function applyQuotaWeekVisibility() {
-  const weekModule = panel.els?.widget?.querySelector('.ksb-module[data-module="quotaWeek"]');
-  if (!weekModule) return;
-  weekModule.style.display = panel.hasWeeklyQuota === false ? 'none' : '';
-}
-
-export function setWeeklyQuotaAvailable(available) {
-  const next = Boolean(available);
-  const changed = panel.hasWeeklyQuota !== next;
-  panel.hasWeeklyQuota = next;
-  try {
-    localStorage.setItem(WEEK_QUOTA_STORAGE_KEY, next ? '1' : '0');
-  } catch (error) {
-    // localStorage 不可用时仅本次会话生效
-  }
-  if (changed) applyQuotaWeekVisibility();
-}
-
-function readStoredHasWeeklyQuota() {
-  try {
-    const raw = localStorage.getItem(WEEK_QUOTA_STORAGE_KEY);
-    if (raw === '1') return true;
-    if (raw === '0') return false;
-  } catch (error) {
-    // localStorage 不可用时按未知处理
-  }
-  return null;
-}
-
 // 结构（重建）后重刷全部动态内容；额度/余额/倒计时用缓存值立即回填
 export function renderWidgetStructure() {
   const widget = document.getElementById('ksb-widget');
@@ -302,11 +271,10 @@ export function renderWidgetStructure() {
   renderRegions(widget);
   cacheElements();
   applyModeClasses();
-  applyQuotaWeekVisibility();
   applySidebarTidy();
   renderAll();
   updateBalance(panel.lastWallet);
-  for (const prefix of ['5h', 'week']) {
+  for (const prefix of ['5h']) {
     if (panel.lastQuotaPct[prefix] != null) updateProgress(prefix, panel.lastQuotaPct[prefix]);
     updateResetText(prefix, panel.quotaResetAt[prefix]);
   }
@@ -341,10 +309,10 @@ export async function loadWidgetConfig() {
   try {
     const stored = await chrome.storage.local.get(CONFIG_STORAGE_KEY);
     const raw = stored[CONFIG_STORAGE_KEY];
-    // 旧版本归一化（含 v4→v5 月卡半宽迁移）立即落盘 version: 5，
+    // 旧版本归一化（含 v4/v5→v6 月卡半宽迁移）立即落盘 version: 6，
     // 避免用户之后手动改回全宽又被下次启动的迁移回改。
     const rawVersion = Number(raw?.version);
-    const migrated = Boolean(raw) && (!Number.isFinite(rawVersion) || rawVersion < 5);
+    const migrated = Boolean(raw) && (!Number.isFinite(rawVersion) || rawVersion < 6);
     applyWidgetConfig(raw, { persist: migrated });
   } catch (error) {
     console.warn('[Kimi Status] 读取面板配置失败', error);
@@ -474,7 +442,6 @@ function cacheElements() {
     },
     quota: {
       '5h': { fill: byId('ksb-5h-fill'), pace: byId('ksb-5h-pace'), pct: byId('ksb-5h-pct'), reset: byId('ksb-5h-reset') },
-      week: { label: byId('ksb-week-label'), fill: byId('ksb-week-fill'), pace: byId('ksb-week-pace'), pct: byId('ksb-week-pct'), reset: byId('ksb-week-reset') },
       month: { fill: byId('ksb-month-fill'), pace: byId('ksb-month-pace'), pct: byId('ksb-month-pct'), reset: byId('ksb-month-reset') }
     }
   };
@@ -509,7 +476,6 @@ export function mountWidget(hostEl) {
   } else if (widget.parentElement !== hostEl) {
     hostEl.appendChild(widget);
   }
-  if (panel.hasWeeklyQuota == null) panel.hasWeeklyQuota = readStoredHasWeeklyQuota();
   renderWidgetStructure();
   sparkResizeObserver.observe(widget);
   return true;

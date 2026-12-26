@@ -1,7 +1,7 @@
 {
   "id": "skill",
   "name": "KCM 管理技能",
-  "version": "15.1",
+  "version": "15.2",
   "description": "Kimi Code 面板与组件的统一管理入口",
   "adapter": {
     "runtime": "node",

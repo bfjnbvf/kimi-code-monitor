@@ -23,6 +23,7 @@ except ImportError:
 COMPONENT = Path(__file__).resolve().parent
 sys.path.insert(0, str(COMPONENT))
 from process_utils import (
+    command_tokens,
     find_instance_pids,
     instance_lock,
     is_our_instance_process,
@@ -168,7 +169,8 @@ def stop_instance_children(extra_pids=()):
     for pid in commands:
         if pid == os.getpid():
             continue
-        if any(is_our_instance_process(pid, script, markers) for script, markers in pairs):
+        tokens = command_tokens(pid)
+        if any(is_our_instance_process(tokens, script, markers) for script, markers in pairs):
             pids.add(pid)
 
     terminate_pids(sorted(pids), timeout=3.0, verify=verify)

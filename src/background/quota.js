@@ -4,7 +4,7 @@
  */
 
 import * as KimiMetrics from '../metrics.js';
-import { weeklyQuota } from '../quota-plans.js';
+import { monthlyTotalQuota } from '../quota-plans.js';
 import { updateStorage, failure, fetchWithTimeout } from './store.js';
 import {
   readAccountStore,
@@ -28,7 +28,7 @@ const quotaFetchPromises = new Map();
 export const quotaCacheByAccount = new Map();
 
 /* ---------- 额度预警 ----------
- * widget 每次拿到新鲜额度数据后顺带评估 5h / 本周两个窗口的占用百分比；
+ * widget 每次拿到新鲜额度数据后顺带评估 5h / 本月两个窗口的占用百分比；
  * 越过 80% / 95% 各通知一次，窗口重置（百分比回落）后重新武装。
  * 预警状态按账户隔离，且本函数只由激活账户的额度拉取触发，
  * 非激活账户不会触发桌面通知。
@@ -84,20 +84,13 @@ function extractQuotaPercentages(data) {
   const percentageOf = (detail) => KimiMetrics.quotaPercentage(detail);
   // duration 宽容解析为数字，API 返回字符串时不至于静默失效（与面板侧 toNumber 一致）
   const fiveHour = (data?.limits || []).find((entry) => Number(entry?.window?.duration) === 300);
-  // 月套餐顶层 usage 是恒 0% 的遗留占位；有周窗口才记周比例，月套餐记 null。
-  const usages = data?.usages || data?.data?.quota?.usages || data?.quota?.usages || null;
-  const weekEntry = usages ? weeklyQuota(usages) : null;
-  const hasMonthQuota = Boolean(usages && (
-    usages.monthTotal || usages.limit_month_total || usages.monthCode || usages.limit_month_code
-  ));
-  const week = weekEntry
-    ? weekEntry.usedRatio * 100
-    : hasMonthQuota ? null : percentageOf(data?.usage);
-  return { '5h': percentageOf(fiveHour?.detail), week };
+  const usages = data?.usages ?? data?.data?.quota?.usages ?? data?.quota?.usages ?? data;
+  const monthly = monthlyTotalQuota(usages);
+  return { '5h': percentageOf(fiveHour?.detail), month: monthly ? monthly.usedRatio * 100 : null };
 }
 
 function notifyQuotaThreshold(key, level, pct) {
-  const label = key === '5h' ? '5 小时额度' : '本周额度';
+  const label = key === '5h' ? '5 小时额度' : '本月额度';
   const displayPct = KimiMetrics.formatPercentage(pct);
   chrome.notifications
     .create(`quota-${key}-${level}`, {
@@ -199,7 +192,7 @@ export async function recordQuotaSnapshot(data, accountId = 'legacy') {
       if (existing && Date.now() - Number(existing.at || 0) < QUOTA_SNAPSHOT_INTERVAL_MS) return undefined;
       accountSnapshots[dayKey] = {
         '5h': percentages['5h'],
-        week: percentages.week,
+        month: percentages.month,
         at: Date.now()
       };
       const cutoff = new Date();

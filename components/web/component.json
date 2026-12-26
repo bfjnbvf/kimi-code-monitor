@@ -1,7 +1,7 @@
 {
   "id": "web",
   "name": "Web 浏览器扩展",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "Kimi Web 侧栏用量监控与功能扩展（手动下载 zip 安装）",
   "channel": "manual"
 }

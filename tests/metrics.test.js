@@ -228,8 +228,8 @@ test('Widget 配置：空输入与垃圾输入都回落到默认配置', () => {
 test('Widget 配置：默认布局（标题行隐藏作备份、宠物沉底置顶、额度沉底）', () => {
   const config = defaultWidgetConfig();
   assert.deepEqual(config.orderFull, ['input', 'cache', 'output', 'speed', 'usageChart']);
-  assert.equal(config.version, 5);
-  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaWeek', 'quotaMonth']);
+  assert.equal(config.version, 6);
+  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaMonth']);
   assert.deepEqual(config.modules.quotaMonth, { show: 'mini', span: 1, pace: true, resetFormat: 'countdown' });
   assert.deepEqual(config.orderHidden, ['header', 'duration', 'external', 'agents']);
   assert.deepEqual(config.modules.header, {
@@ -252,7 +252,7 @@ test('Widget 配置：v1 独立 header 配置迁移为模块', () => {
   assert.deepEqual(config.modules.header, {
     show: 'mini', span: 2, stat: 'daily', dataLink: 'console'
   });
-  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaWeek', 'header', 'quotaMonth']);
+  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'header', 'quotaMonth']);
   assert.deepEqual(config.orderFull, ['input', 'cache', 'output', 'speed', 'usageChart']);
   // 非法迁移值回落默认
   const broken = normalizeWidgetConfig({ header: { showInMini: 'yes', balanceLink: 'https://evil.example' } });
@@ -337,19 +337,19 @@ test('Widget 配置：order 数组与显隐状态强制一致（含隐藏区）'
   const config = normalizeWidgetConfig({
     modules: { input: { show: 'mini', span: 1 }, quota5h: { show: 'hidden' } },
     orderFull: ['header', 'input', 'cache', 'output', 'speed'],
-    orderMini: ['quota5h', 'quotaWeek']
+    orderMini: ['quota5h']
   });
   assert.deepEqual(config.orderFull, ['cache', 'output', 'speed', 'usageChart']);
-  assert.deepEqual(config.orderMini, ['quotaWeek', 'pet', 'input', 'quotaMonth']);
+  assert.deepEqual(config.orderMini, ['pet', 'input', 'quotaMonth']);
   assert.deepEqual(config.orderHidden, ['header', 'duration', 'external', 'agents', 'quota5h']);
 
   // 存储顺序优先于默认顺序；未知 id 被剔除；缺漏的补在末尾
   const reordered = normalizeWidgetConfig({
     orderFull: ['speed', 'output', 'cache', 'input', 'ghost'],
-    orderMini: ['quotaWeek', 'quota5h']
+    orderMini: ['quota5h']
   });
   assert.deepEqual(reordered.orderFull, ['speed', 'output', 'cache', 'input', 'usageChart']);
-  assert.deepEqual(reordered.orderMini, ['quotaWeek', 'quota5h', 'pet', 'quotaMonth']);
+  assert.deepEqual(reordered.orderMini, ['quota5h', 'pet', 'quotaMonth']);
 });
 
 test('Widget 配置：v3 旧配置迁移在固定区末尾补半宽月卡，原有布局不动，手动设置随后生效', () => {
@@ -365,19 +365,19 @@ test('Widget 配置：v3 旧配置迁移在固定区末尾补半宽月卡，原�
       input: { show: 'mini', span: 1 },
       quotaMonth: { show: 'hidden', span: 1 }
     },
-    orderFull: ['quotaWeek', 'speed'],
+    orderFull: ['speed'],
     orderMini: ['input', 'quota5h'],
     orderHidden: ['pet', 'quotaMonth']
   });
-  assert.equal(legacy.version, 5);
+  assert.equal(legacy.version, 6);
   assert.deepEqual(legacy.modules.quotaMonth, {
     show: 'mini', span: 1, pace: true, resetFormat: 'countdown'
   });
   // 原有 orderFull / orderMini 成员相对顺序与显隐不变，月卡固定排末尾
-  assert.deepEqual(legacy.orderFull, ['quotaWeek', 'speed']);
+  assert.deepEqual(legacy.orderFull, ['speed']);
   assert.deepEqual(legacy.orderMini, ['input', 'quota5h', 'quotaMonth']);
   assert.equal(legacy.modules.input.show, 'mini');
-  assert.equal(legacy.modules.quotaWeek.show, 'full');
+  assert.equal(legacy.modules.quotaWeek, undefined);
   assert.equal(legacy.modules.pet.show, 'hidden');
   assert.ok(!legacy.orderHidden.includes('quotaMonth'));
 
@@ -391,15 +391,15 @@ test('Widget 配置：v3 旧配置迁移在固定区末尾补半宽月卡，原�
   assert.ok(!manual.orderMini.includes('quotaMonth'));
 });
 
-test('Widget 配置：v4 → v5 仅迁移默认底部全宽月卡为半宽，已自定义布局与 v5 全宽不动', () => {
-  const baseMini = ['pet', 'quota5h', 'quotaWeek', 'quotaMonth'];
+test('Widget 配置：v4 → v6 仅迁移默认底部全宽月卡为半宽，已自定义布局与 v6 全宽不动', () => {
+  const baseMini = ['pet', 'quota5h', 'quotaMonth'];
   // 默认底部全宽槽位 → 半宽，orderMini 原封不动
   const def = normalizeWidgetConfig({
     version: 4,
     modules: { quotaMonth: { show: 'mini', span: 2 } },
     orderMini: baseMini
   });
-  assert.equal(def.version, 5);
+  assert.equal(def.version, 6);
   assert.equal(def.modules.quotaMonth.span, 1);
   assert.deepEqual(def.orderMini, baseMini);
 
@@ -407,13 +407,13 @@ test('Widget 配置：v4 → v5 仅迁移默认底部全宽月卡为半宽，已
   const alreadyHalf = normalizeWidgetConfig({
     version: 4,
     modules: { quotaMonth: { show: 'mini', span: 1 } },
-    orderMini: ['pet', 'quotaMonth', 'quota5h', 'quotaWeek']
+    orderMini: ['pet', 'quotaMonth', 'quota5h']
   });
   assert.equal(alreadyHalf.modules.quotaMonth.span, 1);
-  assert.deepEqual(alreadyHalf.orderMini, ['pet', 'quotaMonth', 'quota5h', 'quotaWeek']);
+  assert.deepEqual(alreadyHalf.orderMini, ['pet', 'quotaMonth', 'quota5h']);
 
   // 仍全宽但已拖离末尾位置 → 不动
-  const movedOrder = ['pet', 'quotaMonth', 'quota5h', 'quotaWeek'];
+  const movedOrder = ['pet', 'quotaMonth', 'quota5h'];
   const moved = normalizeWidgetConfig({
     version: 4,
     modules: { quotaMonth: { show: 'mini', span: 2 } },
@@ -427,35 +427,35 @@ test('Widget 配置：v4 → v5 仅迁移默认底部全宽月卡为半宽，已
     version: 4,
     modules: { quotaMonth: { show: 'full', span: 2 } },
     orderFull: ['quotaMonth', 'input'],
-    orderMini: ['pet', 'quota5h', 'quotaWeek']
+    orderMini: ['pet', 'quota5h']
   });
   assert.equal(inFull.modules.quotaMonth.show, 'full');
   assert.equal(inFull.modules.quotaMonth.span, 2);
   assert.deepEqual(inFull.orderFull[0], 'quotaMonth');
 
-  // v5 迁移后用户再手动改回全宽放在末尾 → 不再回改
-  const afterV5 = normalizeWidgetConfig({
-    version: 5,
+  // v6 迁移后用户再手动改回全宽放在末尾 → 不再回改
+  const afterV6 = normalizeWidgetConfig({
+    version: 6,
     modules: { quotaMonth: { show: 'mini', span: 2 } },
     orderMini: baseMini
   });
-  assert.equal(afterV5.modules.quotaMonth.span, 2);
+  assert.equal(afterV6.modules.quotaMonth.span, 2);
 });
 
 test('Widget 配置：额度模块 pace 开关与消耗量统计范围', () => {
   const defaults = defaultWidgetConfig();
   assert.equal(defaults.modules.quota5h.pace, true);
-  assert.equal(defaults.modules.quotaWeek.pace, true);
+  assert.equal(defaults.modules.quotaMonth.pace, true);
 
   const config = normalizeWidgetConfig({
     modules: {
       quota5h: { pace: false },
-      quotaWeek: { pace: 'yes' },
+      quotaMonth: { pace: 'yes' },
       usageChart: { chartRange: 'month' }
     }
   });
   assert.equal(config.modules.quota5h.pace, false);
-  assert.equal(config.modules.quotaWeek.pace, true); // 非 boolean 回落默认
+  assert.equal(config.modules.quotaMonth.pace, true); // 非 boolean 回落默认
   assert.equal(config.modules.usageChart.chartRange, 'month');
   // 已下线/未知范围回落默认
   assert.equal(
@@ -467,25 +467,24 @@ test('Widget 配置：额度模块 pace 开关与消耗量统计范围', () => {
 test('Widget 配置：额度模块重置时间显示格式（倒计时/具体时间）', () => {
   const defaults = defaultWidgetConfig();
   assert.equal(defaults.modules.quota5h.resetFormat, 'countdown');
-  assert.equal(defaults.modules.quotaWeek.resetFormat, 'countdown');
+  assert.equal(defaults.modules.quotaMonth.resetFormat, 'countdown');
 
   const config = normalizeWidgetConfig({
     modules: {
       quota5h: { resetFormat: 'absolute' },
-      quotaWeek: { resetFormat: 'timestamp' }
+      quotaMonth: { resetFormat: 'timestamp' }
     }
   });
   assert.equal(config.modules.quota5h.resetFormat, 'absolute');
-  assert.equal(config.modules.quotaWeek.resetFormat, 'countdown'); // 非法值回落默认
+  assert.equal(config.modules.quotaMonth.resetFormat, 'countdown'); // 非法值回落默认
 });
 
-test('Widget 配置：v2→v3 迁移把宠物改为全宽，且只迁移一次', () => {
-  // 老配置（v2，pet 半宽）→ 迁移为全宽
+test('Widget 配置：旧配置升级保留宠物的自定义半宽', () => {
   const migrated = normalizeWidgetConfig({
     version: 2,
     modules: { pet: { show: 'full', span: 1 } }
   });
-  assert.equal(migrated.modules.pet.span, 2);
+  assert.equal(migrated.modules.pet.span, 1);
   assert.equal(migrated.modules.pet.show, 'full'); // show 不动
   // v3 之后的手动半宽设置被尊重
   const manual = normalizeWidgetConfig({
@@ -494,7 +493,7 @@ test('Widget 配置：v2→v3 迁移把宠物改为全宽，且只迁移一次',
   });
   assert.equal(manual.modules.pet.span, 1);
   // 无 version 的旧存储也按 v2 迁移
-  assert.equal(normalizeWidgetConfig({ modules: { pet: { span: 1 } } }).modules.pet.span, 2);
+  assert.equal(normalizeWidgetConfig({ modules: { pet: { span: 1 } } }).modules.pet.span, 1);
 });
 
 test('Widget 配置：宠物右侧数据选项与侧栏改造开关归一化', () => {
@@ -516,7 +515,7 @@ test('Widget 配置：order 数组含重复 id 时去重，缺漏仍补在末尾
     orderMini: ['pet', 'pet', 'quota5h']
   });
   assert.deepEqual(config.orderFull, ['speed', 'output', 'cache', 'input', 'usageChart']);
-  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaWeek', 'quotaMonth']);
+  assert.deepEqual(config.orderMini, ['pet', 'quota5h', 'quotaMonth']);
 });
 
 

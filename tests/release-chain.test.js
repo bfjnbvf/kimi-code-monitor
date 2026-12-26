@@ -594,3 +594,15 @@ test('模拟仓库 raw HTTP(S) 下载 + SHA256：注册表地址可直接下载�
   assert.match(stdout, /https-verified/);
   assert.ok(requestLog.filter((pathname) => pathname.startsWith('/raw/bfjnbvf/kimi-code-monitor/main/releases/')).length >= 9);
 });
+
+test('面板构建中途失败时保留已有技能包和注册表', async (t) => {
+  const dir = await makeFixture(t);
+  const { version } = JSON.parse(fs.readFileSync(path.join(dir, 'components/skill/component.json')));
+  const folder = path.join(dir, 'releases');
+  const before = [path.join(folder, 'skill', `kcm-skill-v${version}.zip`), path.join(folder, 'registry.json')];
+  fs.mkdirSync(path.join(folder, 'skill'), { recursive: true });
+  for (const file of before) fs.writeFileSync(file, 'original');
+  fs.renameSync(path.join(dir, 'content.css'), path.join(dir, 'content.css.omitted'));
+  await assert.rejects(buildComponents({ root: dir }), /content\.css/);
+  for (const file of before) assert.equal(fs.readFileSync(file, 'utf8'), 'original');
+});

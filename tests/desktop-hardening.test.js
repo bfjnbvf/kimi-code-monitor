@@ -28,7 +28,7 @@ test('loader 保留宿主引用且 Rive 失败仍加载核心面板', () => {
 
 test('loader 统计版本不变时不重复加载完整数据', () => {
   const dom = new JSDOM('<!DOCTYPE html><html><head></head><body><aside class="side"><div class="col"></div></aside></body></html>', {
-    url: 'http://localhost:3000/sessions/session_poll', runScripts: 'outside-only'
+    url: 'http://localhost:3000/sessions/session_poll', runScripts: 'outside-only', pretendToBeVisual: true
   });
   const { window } = dom;
   const timers = new Map();
@@ -64,7 +64,7 @@ test('loader 统计版本不变时不重复加载完整数据', () => {
     assert.equal(payloadLoads, 1);
     assert.equal(pushes, 1);
     const poll = () => {
-      const entry = [...timers.values()].find((item) => item.delay === 30_000);
+      const entry = [...timers.values()].find((item) => item.delay === 60_000);
       assert.ok(entry);
       timers.clear();
       entry.callback();
@@ -83,12 +83,12 @@ test('loader 统计版本不变时不重复加载完整数据', () => {
 
 test('loader 看门狗同步语言，相同诊断文字不重复写 DOM', () => {
   const dom = new JSDOM('<!DOCTYPE html><html><head></head><body><aside class="side"><div class="col"></div></aside><span id="kcm-data-status"></span></body></html>', {
-    url: 'http://localhost:3000/sessions/session_diag', runScripts: 'outside-only'
+    url: 'http://localhost:3000/sessions/session_diag', runScripts: 'outside-only', pretendToBeVisual: true
   });
   const { window } = dom;
   let watchdog;
   window.setInterval = (callback, delay) => {
-    if (delay === 1_000) watchdog = callback;
+    if (delay === 10_000) watchdog = callback;
     return 1;
   };
   window.document.head.appendChild = (node) => {

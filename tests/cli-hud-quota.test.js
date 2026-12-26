@@ -8,10 +8,10 @@ import { normalizeQuota, fetchQuota } from '../src/cli-hud/quota-worker.mjs';
 import { callHud, node } from './helpers/hud-node.js';
 
 test('quota adapters accept native, modern official and repository legacy shapes', () => {
-  const expected = { fiveHour: { percent: 25, resetAt: null }, week: { percent: 80, resetAt: null }, month: null, period: 'week' };
-  assert.deepEqual(normalizeQuota({ data: { quota: { usages: { limit5h: { usedRatio: .25 }, limit7d: { usedRatio: .8 } } } } }), expected);
-  assert.deepEqual(normalizeQuota({ usages: { limit_5h: { used_ratio: '.25' }, limit_7d: { used_ratio: .8 } } }), expected);
-  assert.deepEqual(normalizeQuota({ limits: [{ window: { duration: '300' }, detail: { limit: 100, used: 25 } }], usage: { limit: 100, remaining: 20 } }), expected);
+  const expected = { fiveHour: { percent: 25, resetAt: null }, month: { percent: 80, resetAt: null }, period: 'month' };
+  assert.deepEqual(normalizeQuota({ data: { quota: { usages: { limit5h: { usedRatio: .25 }, monthTotal: { usedRatio: .8 } } } } }), expected);
+  assert.deepEqual(normalizeQuota({ usages: { limit_5h: { used_ratio: '.25' }, limit_month_total: { used_ratio: .8 } } }), expected);
+  assert.deepEqual(normalizeQuota({ limits: [{ window: { duration: '300' }, detail: { limit: 100, used: 25 } }], usage: { limit: 100, remaining: 20 } }), { ...expected, month: null });
   assert.equal(normalizeQuota({}), null);
   assert.equal(normalizeQuota({ usages: { limit_5h: { used_ratio: '' } } }), null);
 });
@@ -41,7 +41,7 @@ test('quota cache distinguishes fresh, stale, expired and empty states', () => {
     fs.mkdirSync(dir, { recursive: true });
     const now = Date.now();
     const file = path.join(dir, 'quota.json');
-    const quota = { fiveHour: { percent: 25 }, week: null };
+    const quota = { fiveHour: { percent: 25 }, month: null };
     fs.writeFileSync(file, JSON.stringify({ quota, fetchedAt: now, updatedAt: now, status: 'ok' }));
     assert.deepEqual(callHud('read_quota', home), { ...quota, stale: false });
     fs.writeFileSync(file, JSON.stringify({ quota, fetchedAt: now - 120000, updatedAt: now, status: 'ok' }));
@@ -61,10 +61,10 @@ test('installed color override survives NO_COLOR and distinguishes empty quota',
   try {
     const dir = path.join(home, 'hud', 'kimi-code-monitor');
     fs.mkdirSync(dir, { recursive: true });
-    for (const quota of [{ fiveHour: { percent: 25 }, week: { percent: 81 } }, null]) {
+    for (const quota of [{ fiveHour: { percent: 25 }, month: { percent: 81 } }, null]) {
       const now = Date.now();
       fs.writeFileSync(path.join(dir, 'quota.json'), JSON.stringify({ quota, fetchedAt: now, updatedAt: now, status: quota ? 'ok' : 'no_quota' }));
-      const result = spawnSync(node, ['dist/hud.cjs', '--no-wire', '--width', '120', '--color', 'always', '--modules', 'status,quota5h,quotaWeek,model,quotaStatus'],
+      const result = spawnSync(node, ['dist/hud.cjs', '--no-wire', '--width', '120', '--color', 'always', '--modules', 'status,quota5h,quotaMonth,model,quotaStatus'],
         { input: JSON.stringify(payload), encoding: 'utf8', env: { ...process.env, KIMI_CODE_HOME: home, NO_COLOR: '1' } });
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, /\x1b\[1;38;2;/);
@@ -91,14 +91,14 @@ test('eval entry preserves CLI options and finds the quota worker beside the bun
     const cache = path.join(home, 'hud', 'kimi-code-monitor');
     fs.mkdirSync(cache, { recursive: true });
     const now = Date.now();
-    fs.writeFileSync(path.join(cache, 'quota.json'), JSON.stringify({ quota: { fiveHour: { percent: 25 }, week: { percent: 75 } }, fetchedAt: now, updatedAt: 0, status: 'ok' }));
+    fs.writeFileSync(path.join(cache, 'quota.json'), JSON.stringify({ quota: { fiveHour: { percent: 25 }, month: { percent: 75 } }, fetchedAt: now, updatedAt: 0, status: 'ok' }));
     const result = spawnSync(node, ['-e', `require(${JSON.stringify(script)})`, '--', '--no-wire', '--width', '58', '--plain', '--modules', 'status,model,quotaPair'], {
       input: JSON.stringify({ model: 'Eval Node HUD', permissionMode: 'manual' }), encoding: 'utf8',
       env: { ...process.env, KIMI_CODE_HOME: home, KIMI_CODE_STATUS_LINE: '1' },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Eval Node …/);
-    assert.match(result.stdout, /5h .*7d /);
+    assert.match(result.stdout, /5h .*月 /);
     assert.doesNotMatch(result.stdout, /缓存/);
     let started = false;
     for (let i = 0; i < 100; i++) {
@@ -118,11 +118,10 @@ test('monthTotal plan replaces the CLI week label with month using the real resp
   } } } });
   assert.deepEqual(quota, {
     fiveHour: { percent: 12.8, resetAt: '2026-11-06T01:57:26Z' },
-    week: null,
     month: { percent: 49.88, resetAt: '2026-11-26T00:00:00Z' },
     period: 'month'
   });
-  const line = callHud('render', { model: 'Kimi', permissionMode: 'yolo' }, { quota }, 120, false, ['quota5h', 'quotaWeek']);
+  const line = callHud('render', { model: 'Kimi', permissionMode: 'yolo' }, { quota }, 120, false, ['quota5h', 'quotaMonth']);
   assert.match(line, /5h .*13%/);
   assert.match(line, /月 .*50%/);
   assert.doesNotMatch(line, /周|7d/);
@@ -140,13 +139,10 @@ test('官方远端月套餐响应忽略顶层 usage 占位，不误产 0% 周额
   };
   const quota = normalizeQuota(body);
   assert.equal(quota.period, 'month');
-  assert.equal(quota.week, null);
+  assert.equal(quota.week, undefined);
   assert.ok(Math.abs(quota.month.percent - 49.24) < 1e-9);
-  const line = callHud('render', { model: 'Kimi', permissionMode: 'yolo' }, { quota }, 120, false, ['quota5h', 'quotaWeek']);
+  const line = callHud('render', { model: 'Kimi', permissionMode: 'yolo' }, { quota }, 120, false, ['quota5h', 'quotaMonth']);
   assert.match(line, /月 /);
   assert.doesNotMatch(line, /周|7d/);
-  // 无月额度的旧式响应仍从顶层 usage 读取周额度
-  const legacy = normalizeQuota({ usage: { limit: '100', remaining: '20' } });
-  assert.equal(legacy.week.percent, 80);
-  assert.equal(legacy.period, 'week');
+  assert.equal(normalizeQuota({ usage: { limit: '100', remaining: '20' } }), null);
 });

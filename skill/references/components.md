@@ -1,10 +1,15 @@
 # 插件通用管理
 
+管理技能独立读取 `releases/skill.json`。六个组件读取 `releases/components.json`。旧版 Skill 15.1 继续读取兼容目录 `releases/registry.json`。把 3.8.1 的 Skill 14.2 升至 15.1 后，先执行 `kcmctl.mjs migrate`，再执行 `kcmctl.mjs update --all`。保留原有组件开关与用户数据。
+
+Web、CLI 的 `installMode` 为 `download-only`。使用 `kcmctl.mjs download web` 或 `kcmctl.mjs download cli` 获取校验后的 ZIP，由用户手动安装。下载不会写入安装记录。
+
+
 本文件是插件管理的通用规则；插件存在专属 reference（`components/<插件ID>/reference.md`，随技能包提供）时，优先按其流程执行。
 
 ## 状态与文件
 
-- 远端 `releases/registry.json`：每个组件记录版本 `version`、仓库发行目录下载地址 `url`、SHA-256、内嵌 `changelog` 文本（最新 10 个版本）和可选的 `requires` 依赖。下载地址形如 `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/<id>/kcm-<id>-v<version>.zip`，不再依赖 GitHub Release，运行时直接从 `url` 下载并校验 SHA-256。
+- 远端 `releases/components.json`：每个组件记录版本 `version`、仓库发行目录下载地址 `url`、SHA-256、内嵌 `changelog` 文本（最新 10 个版本）和可选的 `requires` 依赖。下载地址形如 `https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/<id>/kcm-<id>-v<version>.zip`，不再依赖 GitHub Release，运行时直接从 `url` 下载并校验 SHA-256。
 - 技能包只包含管理技能本身与 `components/<插件ID>/reference.md` 说明文档，不包含插件程序文件或适配器；插件只有在用户明确同意安装后才从注册表下载 ZIP，安装成功后本地管理文件保存到 `$KIMI_CODE_HOME/kcm/<插件ID>/adapter/`。
 - 组件包内 `component.json`：组件适配器、运行依赖与特殊规则。
 - 本机 `$KIMI_CODE_HOME/kcm/installed.json`：统一组件状态记录，每个组件保存 `{ version, status }`，状态为 `enabled`（已开启）、`disabled`（未开启）、`declined`（已拒绝）；没有记录的组件视为未安装。
@@ -18,7 +23,7 @@
 
 ## 插件清单
 
-当前注册表中的组件 ID：`skill`（管理技能，内置自管）、`panel`（用量监控面板）、`pet`（桌面宠物，依赖 `panel`，代码随面板）、`preview`（文件预览增强）、`search`（全文搜索）。未安装组件只在用户确认后按注册表地址下载安装。
+可托管安装的组件包括`panel`（用量监控面板）、`pet`（桌面宠物，依赖 `panel`，代码随面板）、`preview`（文件预览增强）、`search`（全文搜索）。未安装组件只在用户确认后按注册表地址下载安装。
 
 ## 常用操作
 

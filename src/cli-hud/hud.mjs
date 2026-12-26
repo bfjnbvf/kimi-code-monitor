@@ -5,7 +5,7 @@ import tty from 'node:tty';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { STATUS_TEXT } from '../content/utils.js';
-import { normalizeUsage, totalInputTokens } from '../metrics.js';
+import { normalizeUsage, totalInputTokens, streamTokensPerSecond } from '../metrics.js';
 
 const MAX_TAIL_BYTES = 512 * 1024;
 const MAX_TASK_FILES = 512;
@@ -16,8 +16,8 @@ const QUOTA_LOCK_TTL_MS = 30_000;
 const ANSI = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g;
 const CONTROLS = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
 const DEFAULT_MODULES = ['status', 'model', 'thinking', 'permission', 'quotaPair', 'speed', 'cache', 'input', 'output', 'project'];
-const OPTIONAL_MODULES = new Set([...DEFAULT_MODULES, 'quota5h', 'quotaWeek', 'duration', 'branch', 'quotaStatus']);
-const PINNED_MODULES = new Set(['model', 'status', 'quota5h', 'quotaWeek']);
+const OPTIONAL_MODULES = new Set([...DEFAULT_MODULES, 'quota5h', 'quotaMonth', 'duration', 'branch', 'quotaStatus']);
+const PINNED_MODULES = new Set(['model', 'status', 'quota5h', 'quotaMonth']);
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const finite = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const jsRound = value => Math.floor(value + 0.5);
@@ -134,9 +134,6 @@ export function render(payload, activity = null, width = 120, color = true, modu
   };
 
   const quota = a.quota || {};
-  const monthlyPeriod = quota.period === 'month';
-  const periodKey = monthlyPeriod ? 'month' : 'week';
-  const periodLabel = monthlyPeriod ? '月' : '周';
   const usage = a.usage || {};
   const quotaSize = width >= 80 ? 4 : width >= 60 ? 3 : width >= 40 ? 2 : 0;
   const groups = {};
@@ -157,10 +154,10 @@ export function render(payload, activity = null, width = 120, color = true, modu
     ? `${Math.floor(a.backgroundTasks)}${a.backgroundTasksIncomplete ? '+' : ''}` : '?';
   const statusText = showBackground ? `后台 ${backgroundCount}` : STATUS_TEXT[displayStatus] || clean(displayStatus, 12);
   groups.status = paint(statusColor, `●${width >= 60 ? ` ${statusText}` : ''}`);
-  for (const [name, key, label] of [['quota5h', 'fiveHour', '5h'], ['quotaWeek', periodKey, periodLabel]]) {
+  for (const [name, key, label] of [['quota5h', 'fiveHour', '5h'], ['quotaMonth', 'month', '月']]) {
     groups[name] = paint(muted, `${label} `) + meter(quota[key]?.percent, quotaSize);
   }
-  groups.quotaPair = `${width >= 40 ? paint(muted, '5h ') : ''}${meter(quota.fiveHour?.percent, quotaSize, true)} ${width >= 40 ? paint(muted, monthlyPeriod ? '月 ' : '7d ') : ''}${meter(quota[periodKey]?.percent, quotaSize, true)}`;
+  groups.quotaPair = `${width >= 40 ? paint(muted, '5h ') : ''}${meter(quota.fiveHour?.percent, quotaSize, true)} ${width >= 40 ? paint(muted, '月 ') : ''}${meter(quota.month?.percent, quotaSize, true)}`;
   const cachePercent = (get(usage, 'input', 0) > 0) ? Math.floor(usage.cacheRead / usage.input * 100) : null;
   groups.cache = paint(muted, `缓存 ${cachePercent === null ? '--' : cachePercent}%`);
   groups.duration = paint(muted, `上轮${formatDuration(a.durationMs)}`);
@@ -175,7 +172,7 @@ export function render(payload, activity = null, width = 120, color = true, modu
   groups.speed = paint(muted, finite(a.speed) ? `${pythonFixed1(a.speed)}tok/s` : '--tok/s');
   const branch = clean(p.gitBranch).split('/').at(-1);
   groups.branch = branch ? paint('38;2;178;155;218', shorten(branch, 20)) : '';
-  const hasQuota = ['fiveHour', 'week', 'month'].some(key => finite(quota[key]?.percent));
+  const hasQuota = ['fiveHour', 'month'].some(key => finite(quota[key]?.percent));
   const quotaStatus = quota.authRequired ? '需登录' : hasQuota ? '' : width < 100 ? '暂无' : '额度暂无';
   groups.quotaStatus = paint(quota.authRequired ? '38;2;239;194;111' : muted, quotaStatus + (quota.stale ? ' ~' : ''));
 
@@ -211,7 +208,7 @@ export function render(payload, activity = null, width = 120, color = true, modu
     status: paint(statusColor, '●'),
     model: paint(`1;${statusColor}`, shorten(p.model || 'Kimi', Math.max(2, Math.min(10, width - 14)))),
     quota5h: compactPercent(quota.fiveHour?.percent),
-    quotaWeek: compactPercent(quota[periodKey]?.percent),
+    quotaMonth: compactPercent(quota.month?.percent),
   };
   let compact = sequence.filter(name => PINNED_MODULES.has(name) && compactGroups[name]).map(name => compactGroups[name]);
   for (const name of sequence) {
@@ -319,7 +316,9 @@ export function parseActivity(text) {
         if (!active.size) result.status = 'thinking';
         const duration = event.llmStreamDurationMs;
         const output = usageBucket(event.usage).output;
-        if (finite(duration) && duration >= 50 && output > 0) result.speed = output / (duration / 1000);
+        const speed = streamTokensPerSecond(output, duration);
+        if (speed != null) result.speed = speed;
+        else delete result.speed;
       }
       if (interactions.size) result.status = workStatus('idle');
     }

@@ -1,11 +1,15 @@
 ---
 name: kimi-code-monitor
-description: 管理 Kimi Code Monitor 的用量监控面板、桌面宠物、文件预览增强与全文搜索插件，负责按需下载安装、配置、开关、更新、卸载与修复。面板展示 Kimi Code 客户端中的额度、token 消耗和本地统计，插件默认不安装且在用户确认后下载；当用户提到 Kimi Code Monitor、用量监控面板、桌面宠物、文件预览增强、全文搜索，或需要安装、配置、维护这些组件时使用。
+description: 管理 Kimi Code Monitor 的用量监控面板、桌面宠物、文件预览增强与全文搜索插件，提供 Web 扩展和 CLI HUD 下载，负责按需下载安装、配置、开关、更新、卸载与修复。面板展示 Kimi Code 客户端中的额度、token 消耗和本地统计，插件默认不安装且在用户确认后下载；当用户提到 Kimi Code Monitor、用量监控面板、桌面宠物、文件预览增强、全文搜索，或需要安装、配置、维护这些组件时使用。
 ---
 
 # Kimi Code Monitor
 
 本技能管理 Kimi Code 桌面客户端里的 Kimi Code Monitor 用量监控面板、桌面宠物及其他插件，覆盖安装、开启、关闭、卸载、更新、修复与问题诊断。
+
+## 浏览器扩展与 CLI HUD
+
+用户要求获取或更新 Web / CLI 时，运行下方统一入口加 `kcmctl.mjs download web --json` 或 `kcmctl.mjs download cli --json`。报告已校验的 ZIP 路径。Web 由用户解压后在浏览器扩展管理页加载，CLI 由用户解压并运行 `node scripts/install-cli-hud.mjs --width 120`。请勿代装、代卸、修改浏览器或终端配置，也不要把下载成功描述成安装完成。
 
 ## 执行约定
 

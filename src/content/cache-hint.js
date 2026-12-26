@@ -1,3 +1,4 @@
+import { REFRESH, visibleInterval } from '../refresh.js';
 /**
  * 缓存提醒（桌面面板专属）
  *
@@ -105,8 +106,12 @@ function paintSidebarIdleTimes() {
   }
 }
 
-function sync() {
-  paintSidebarIdleTimes();
+let sidebarCheckedAt = 0;
+function sync(force = true) {
+  if (force || Date.now() - sidebarCheckedAt >= REFRESH.fallback) {
+    paintSidebarIdleTimes();
+    sidebarCheckedAt = Date.now();
+  }
   if (!enabled() || !visible()) {
     panel.cacheHint.stage = 'idle';
     restore();
@@ -159,7 +164,7 @@ export function initCacheHint() {
   panel.cacheHint.lastTouchAt = 0;
   panel.cacheHint.stage = 'idle';
   panel.cacheHint.painted = false;
-  if (!timer) timer = setInterval(() => sync(), 1_000);
+  if (!timer) timer = visibleInterval(() => sync(false), REFRESH.clock, { resume: true });
   globalThis.__kcmCacheHint = {
     touch: cacheHintTouch,
     seed: cacheHintSeed,
@@ -168,7 +173,7 @@ export function initCacheHint() {
 }
 
 export function disposeCacheHint() {
-  if (timer) clearInterval(timer);
+  if (timer) timer();
   timer = null;
   restore();
   for (const el of document.querySelectorAll('.ksb-cache-idle-warn')) {

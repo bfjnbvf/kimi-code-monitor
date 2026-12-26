@@ -1,3 +1,4 @@
+import { REFRESH, visibleInterval } from '../refresh.js';
 /**
  * 宠物域
  *
@@ -89,8 +90,7 @@ export function initPet(nextDeps) {
 
 function petClockStart() {
   if (petClockTimer) return;
-  petClockTimer = setInterval(petClockTick, 1_000);
-  petClockTick();
+  petClockTimer = visibleInterval(petClockTick, REFRESH.clock, { resume: true });
 }
 
 export function petClockTick() {
@@ -366,7 +366,7 @@ export function petUpdateStatus(display) {
 
 // 页面销毁时清理宠物域持有的定时器与实例（content.js dispose 调用）
 export function disposePet() {
-  if (petClockTimer) clearInterval(petClockTimer);
+  if (petClockTimer) petClockTimer();
   petClockTimer = null;
   petClearIdleAmbient();
   if (petRive) {

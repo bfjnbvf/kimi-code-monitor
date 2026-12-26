@@ -326,7 +326,7 @@ test('并发 loadBytes 慢 V1 与 refreshBytes 快 V2 乱序完成时保留新�
     const truncatedLoad = module.loadBytes('/workspace/trunc-race.docx');
     await flushMicrotasks();
     pending[2].d.resolve(new Response(JSON.stringify({ truncated: true }), { headers: { 'content-type': 'application/json' } }));
-    await flushMicrotasks();
+    await new Promise(resolve => setImmediate(resolve));
     assert.ok(pending[3], 'truncated 分支应发起 :download 请求');
     const fastRefresh = module.refreshBytes('/workspace/trunc-race.docx');
     await flushMicrotasks();

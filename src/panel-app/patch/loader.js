@@ -79,7 +79,9 @@
 
     const arm = (ms) => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => check(), ms);
+      if (document.hidden) return;
+      const petOff = src === '/kcm/pet/config.js' && window.__kcmPetConfig?.enabled === false;
+      timer = setTimeout(check, petOff ? Math.max(60_000, ms) : ms);
     };
     function load(force = false, version = '') {
       if (timer) { clearTimeout(timer); timer = null; }
@@ -117,6 +119,7 @@
       document.head.appendChild(s);
     }
     function check() {
+      if (document.hidden) return;
       if (!shouldPoll()) { arm(baseMs); return; }
       if (!versioned) { load(); return; }
       const probe = document.createElement('script');
@@ -136,6 +139,10 @@
       };
       document.head.appendChild(probe);
     }
+    document.addEventListener?.('visibilitychange', () => {
+      if (document.hidden) clearTimeout(timer);
+      else check();
+    });
     check();
     return { push: () => load(true, versioned ? String(readVersion() || '') : '') };
   };
@@ -143,7 +150,7 @@
   const usagePoller = startPolling({
     src: '/kcm/usage-daily.js',
     versionSrc: '/kcm/usage-daily-version.js',
-    baseMs: 30_000,
+    baseMs: 60_000,
     shouldPoll: () => window.__kcmUsageScannerActive !== true,
     read: () => window.__kcmUsageDaily,
     readVersion: () => window.__kcmUsageDailyVersion,
@@ -176,7 +183,7 @@
   // 余额接口，结果直接从 push 管道进来（这一层不需要任何落盘快照）。
 
   // 加油包余额快照（fetch-wallet.mjs 产出）：以 quota 消息的 wallet 字段
-  // 送达（handleQuota 里 limit5h/limit7d 可缺席，只更新余额位）。
+  // 送达（handleQuota 里 limit5h/monthTotal 可缺席，只更新余额位）。
   // fetchedAt 一并带上：bridge 据此判断「用户刚跑过刷新余额」——kap 活数据
   // （direct.js 的 extraUsage，本机实测恒 null）未到位时它兜底，到位后只有
   // 更新的快照才生效。手动刷新小图标走 __kcmRefreshWallet：立刻重读一次文件
@@ -195,7 +202,7 @@
   // 直到下次 loaded 恢复后再重新武装。
   const petPoller = startPolling({
     src: '/kcm/pet/config.js',
-    baseMs: 1_000,
+    baseMs: 10_000,
     read: () => window.__kcmPetConfig,
     onState: (() => {
       let loadedOnce = false;
@@ -252,6 +259,7 @@
     let lastStatusElement = null;
     let lastStatusText = '';
     setInterval(() => {
+      if (document.hidden) return;
       window.__kcmSyncLocale?.();
       const host = panelHost || document.getElementById('ksb-panel-host');
       if (host && !host.isConnected) window.__kcmMountInto(host);
@@ -276,7 +284,7 @@
           lastStatusText = text;
         }
       }
-    }, 1000);
+    }, 10_000);
   };
 
   const boot = () => {

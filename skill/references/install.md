@@ -1,5 +1,10 @@
 # 安装与重装面板
 
+管理技能独立读取 `releases/skill.json`。六个组件读取 `releases/components.json`。旧版 Skill 15.1 继续读取兼容目录 `releases/registry.json`。把 3.8.1 的 Skill 14.2 升至 15.1 后，先执行 `kcmctl.mjs migrate`，再执行 `kcmctl.mjs update --all`。保留原有组件开关与用户数据。
+
+Web、CLI 的 `installMode` 为 `download-only`。使用 `kcmctl.mjs download web` 或 `kcmctl.mjs download cli` 获取校验后的 ZIP，由用户手动安装。下载不会写入安装记录。
+
+
 ## 环境预检
 
 - 确认本机有 Kimi Code 客户端；若 Agent 运行在客户端外，先说明将为这台电脑上的客户端安装面板。
@@ -31,7 +36,7 @@ bash <技能目录>/scripts/run.sh kcmctl.mjs install panel --app "<客户端目
 bash <技能目录>/scripts/run.sh kcmctl.mjs repair panel --app "<客户端目录>"
 ```
 
-执行器读取 `releases/registry.json`，校验 ZIP 的 SHA-256 与包内 `component.json`，完成后更新 `installed.json`。重装与修复均保留用户数据、页面里的布局与统计偏好，以及登记的开关状态。
+执行器读取 `releases/components.json`，校验 ZIP 的 SHA-256 与包内 `component.json`，完成后更新 `installed.json`。重装与修复均保留用户数据、页面里的布局与统计偏好，以及登记的开关状态。
 
 ## 安装后验证
 

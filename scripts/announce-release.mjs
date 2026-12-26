@@ -234,9 +234,10 @@ export function buildChangelogSummary({ root, previousTag }) {
       if (!fs.existsSync(filePath)) continue;
       const currentText = fs.readFileSync(filePath, 'utf8');
       const prevText = readPreviousChangelog(absoluteRoot, previousTag, item.file);
+      const seen = group.files.length === 1 ? groupSeenVersions : new Set();
       for (const section of collectNewChangelogSections(currentText, prevText)) {
-        if (groupSeenVersions.has(section.version)) continue;
-        groupSeenVersions.add(section.version);
+        if (seen.has(section.version)) continue;
+        seen.add(section.version);
         const label = item.label.replace(/（[^）]*）$/, '');
         const prefix = group.files.length > 1 && item.file.endsWith('/CHANGELOG.md') && group.title === '技能与内部组件' ? `${label} ` : '';
         groupBlocks.push(`#### ${prefix}${section.heading}\n\n${section.body}`);
@@ -313,7 +314,13 @@ export async function runAnnounceRelease({
     throw new Error(`标签 ${tag} 在本地 git 已存在（重号不发；只有面板升版后才发新 Release）`);
   }
 
+  // 发布以最近一次正式 Release 为界。离线预览仍可用本地标签或 --last。
   let previousTag = lastTag;
+  if (publish && !previousTag) {
+    const args = ['release', 'list', '--exclude-drafts', '--exclude-pre-releases', '--limit', '1', '--json', 'tagName', '--jq', '.[0].tagName'];
+    previousTag = runner ? runner('gh', args) : runCapture('gh', args, { cwd: absoluteRoot });
+    if (!/^v\d+(?:\.\d+)+$/.test(previousTag)) throw new Error('未取得上次正式 Release，请显式指定 --last');
+  }
   if (previousTag) {
     if (!localCommitExists(absoluteRoot, previousTag)) {
       throw new Error(`指定的上次 Release 标签 ${previousTag} 在本地不存在（请先 git fetch --tags 或检查拼写）`);
@@ -335,6 +342,7 @@ export async function runAnnounceRelease({
     return runCapture(cmd, args, { cwd: absoluteRoot, allowFail });
   };
 
+  let verifiedHead;
   if (publish) {
     const remoteExists = runner
       ? Boolean(remoteExec('gh', ['release', 'view', tag, '--json', 'tagName'], true))
@@ -348,6 +356,7 @@ export async function runAnnounceRelease({
     const remoteMainOut = remoteExec('git', ['ls-remote', 'origin', 'refs/heads/main']);
     const remoteMainSha = remoteMainOut.split(/\s+/)[0] || '';
     if (!remoteMainSha) throw new Error('无法读取远端 origin/main 提交哈希，拒绝发布');
+    verifiedHead = localHead;
     if (localHead !== remoteMainSha) {
       throw new Error(`本地 HEAD（${localHead}）与远端 origin/main（${remoteMainSha}）不一致，请先提交并 git push origin main 后再发 Release`);
     }
@@ -385,7 +394,7 @@ export async function runAnnounceRelease({
 
   if (publish) {
     const zipPaths = assets.map((a) => a.filePath);
-    const args = ['release', 'create', tag, ...zipPaths, '--title', `Kimi Code Monitor ${tag}`, '--notes-file', notesFile, '--target', 'main'];
+    const args = ['release', 'create', tag, ...zipPaths, '--title', `Kimi Code Monitor ${tag}`, '--notes-file', notesFile, '--target', verifiedHead];
     result.publishOutput = remoteExec('gh', args);
   }
   return result;

@@ -208,7 +208,7 @@ test('桌面宠物网页端 roamPetLoadConfig 保持原有配置读取行为', a
 function runLoaderHarness({ autoLoadPet = true } = {}) {
   const dom = new JSDOM('<!DOCTYPE html><html><head></head><body><aside class="side"><div class="col"></div></aside></body></html>', {
     url: 'http://localhost:3000/?kimi_origin=http%3A%2F%2F127.0.0.1%3A61545',
-    runScripts: 'outside-only',
+    runScripts: 'outside-only', pretendToBeVisual: true,
   });
   const { window } = dom;
   const timers = new Map();
@@ -241,7 +241,7 @@ function runLoaderHarness({ autoLoadPet = true } = {}) {
 
   const flushMicrotasks = async () => { await Promise.resolve(); await Promise.resolve(); };
   const stepTimer = async () => {
-    const due = [...timers.entries()].filter(([, item]) => item.ms < 30_000);
+    const due = [...timers.entries()].filter(([, item]) => item.cb.name === 'check');
     assert.ok(due.length > 0, '应有待执行的宠物轮询定时器');
     for (const [id, item] of due) {
       timers.delete(id);

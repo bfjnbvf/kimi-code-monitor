@@ -12,41 +12,34 @@
 
 ## 安装步骤
 
-### 1. 读取注册表，获取当前技能包版本与下载地址
+已有 3.8.1 用户可沿用旧检查器升级至 4.0.1 和 Skill 15.1。15.1 读取兼容目录 `releases/registry.json`。使用该技能的运行入口执行 `kcmctl.mjs migrate`，核对登记中是否包含 skill。若缺失，先执行 `kcmctl.mjs install skill`。再执行 `kcmctl.mjs update --all`，检查版本、插件开关和布局，无需覆盖重装。新安装直接读取独立技能描述。
 
-先读取注册表中 `skill` 条目的 `version`、`url`、`sha256`，后续步骤全部使用读到的值。
+### 1. 读取独立技能描述，获取当前技能包版本与下载地址
+
+先读取技能描述中 `skill` 条目的 `version`、`url`、`sha256`，后续步骤全部使用读到的值。
 
 ```text
-https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json
+https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill.json
 ```
-
-```bash
-# 示例：用 python3 提取（也可用 jq 或 node）
-REGISTRY_URL="https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json"
-SKILL_URL=$(python3 -c "
-import json, urllib.request
-r = json.load(urllib.request.urlopen('$REGISTRY_URL'))
-print(r['components']['skill']['url'])")
-SKILL_SHA=$(python3 -c "
-import json, urllib.request
-r = json.load(urllib.request.urlopen('$REGISTRY_URL'))
-print(r['components']['skill']['sha256'])")
-echo "本次安装：$SKILL_URL"
-```
-
-然后下载该地址（`curl -fsSL -o /tmp/kcm-skill.zip "$SKILL_URL"` 或 PowerShell 的 `Invoke-WebRequest`），并计算 SHA-256 与读到的 `sha256` 核对（也可对照 Release 页的 `SHA256SUMS`）：
 
 ```bash
 # macOS / Linux
-shasum -a 256 /tmp/kcm-skill.zip
+WORK_DIR=$(mktemp -d) || exit 1
+python3 - "$WORK_DIR" <<'PYTHON' || exit 1
+import hashlib, json, pathlib, sys, urllib.request
+url = "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill.json"
+with urllib.request.urlopen(url) as response:
+    skill = json.load(response)["components"]["skill"]
+with urllib.request.urlopen(skill["url"]) as response:
+    data = response.read()
+if hashlib.sha256(data).hexdigest() != skill["sha256"]:
+    sys.exit("技能包哈希校验失败")
+(pathlib.Path(sys.argv[1]) / "kcm-skill.zip").write_bytes(data)
+print("已校验技能版本", skill["version"])
+PYTHON
 ```
 
-```powershell
-# Windows（PowerShell）
-Get-FileHash "$env:TEMP\kcm-skill.zip" -Algorithm SHA256
-```
-
-校验不一致时停止并报告，不要继续解压或覆盖。
+可额外对照仓库 `releases/SHA256SUMS` 中相同版本的记录。Windows 使用下一节的 PowerShell 命令完成下载、校验和解压。校验不一致时停止并报告。
 
 ### 2. 解压到实际技能目录
 
@@ -57,8 +50,7 @@ macOS / Linux：
 ```bash
 SKILLS_DIR="${KIMI_CODE_HOME:-$HOME/.kimi-code}/skills"
 mkdir -p "$SKILLS_DIR"
-curl -fsSL -o /tmp/kcm-skill.zip "$SKILL_URL"
-unzip -o /tmp/kcm-skill.zip -d "$SKILLS_DIR/"
+unzip -o "$WORK_DIR/kcm-skill.zip" -d "$SKILLS_DIR/"
 ```
 
 Windows（PowerShell）：
@@ -67,7 +59,7 @@ Windows（PowerShell）：
 $kimiHome = if ($env:KIMI_CODE_HOME) { $env:KIMI_CODE_HOME } else { Join-Path $env:USERPROFILE ".kimi-code" }
 $skillsDir = Join-Path $kimiHome "skills"
 New-Item -ItemType Directory -Force $skillsDir | Out-Null
-$registry = Invoke-RestMethod "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json"
+$registry = Invoke-RestMethod "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/skill.json"
 $skillUrl = $registry.components.skill.url
 $skillSha = $registry.components.skill.sha256
 Invoke-WebRequest -Uri $skillUrl -OutFile "$env:TEMP\kcm-skill.zip"
@@ -102,7 +94,7 @@ Expand-Archive -Path "$env:TEMP\kcm-skill.zip" -DestinationPath $skillsDir -Forc
 
 ## 注意事项
 
-- **只从注册表指定的地址下载**：技能包 `url` 以 `releases/registry.json` 的 `skill` 条目为准；不要使用其他来源的包。
+- **只从注册表指定的地址下载**：技能包 `url` 以 `releases/skill.json` 的 `skill` 条目为准；不要使用其他来源的包。
 - **不要直接复制仓库源码中的 `skill/` 目录**：技能脚本需要在打包时内联依赖，直接复制会导致脚本无法运行。
 - **解压目录不要多套一层**：最终必须是 `<技能目录>/kimi-code-monitor/SKILL.md`。
 - **覆盖安装前必须征得用户同意**：检测到已有技能目录时先询问，不要直接覆盖。

@@ -143,11 +143,11 @@ test('单独发插件 pet：只改 pet 与 registry 单项，其他组件、mani
 test('单独发 search：独立升版且 --install-local 只做静态预检不拉起服务', async (t) => {
   const dir = makeFixture(t);
   const result = await runRelease({ root: dir, target: 'search', bump: 'patch', notes: ['搜索独立发版测试'], installLocal: true });
-  assert.equal(result.version, '0.2.1');
+  assert.equal(result.version, '0.2.2');
   assert.match(result.installSummary, /静态预检/);
   const registry = readJson(path.join(dir, 'releases', 'registry.json'));
-  assert.equal(registry.components.search.version, '0.2.1');
-  assert.ok(fs.existsSync(path.join(dir, 'releases', 'search', 'kcm-search-v0.2.1.zip')));
+  assert.equal(registry.components.search.version, '0.2.2');
+  assert.ok(fs.existsSync(path.join(dir, 'releases', 'search', 'kcm-search-v0.2.2.zip')));
 });
 
 test('单独发 panel：只产一个两用包，kcm/VERSION 与 component.json 一致，手动链接与注册表同源', async (t) => {
@@ -180,14 +180,14 @@ test('单独发 skill：组件 zip 用技能版本，MAINTENANCE 冻结，本地
   const maintenanceBefore = fs.readFileSync(path.join(dir, 'skill', 'MAINTENANCE.md'));
 
   const result = await runRelease({ root: dir, target: 'skill', bump: 'minor', notes: ['技能独立发版测试'], installLocal: true });
-  assert.equal(result.version, '15.2');
+  assert.equal(result.version, '15.3');
   assertNonTargetUnchanged(dir, 'skill', beforeOthers);
   assert.ok(maintenanceBefore.equals(fs.readFileSync(path.join(dir, 'skill', 'MAINTENANCE.md'))), '单独发 skill 也不改冻结的 MAINTENANCE.md');
 
   const registry = readJson(path.join(dir, 'releases', 'registry.json'));
-  assert.equal(registry.components.skill.version, '15.2');
-  assert.ok(registry.components.skill.url.endsWith('/releases/skill/kcm-skill-v15.2.zip'));
-  assert.match(result.installSummary, /installed\.json 版本 15\.2/);
+  assert.equal(registry.components.skill.version, '15.3');
+  assert.ok(registry.components.skill.url.endsWith('/releases/skill/kcm-skill-v15.3.zip'));
+  assert.match(result.installSummary, /installed\.json 版本 15\.3/);
   assert.equal(fs.existsSync(path.join(dir, 'kimi-code-monitor-skill-v4.0.1.zip')), false, '单发 skill 不应写根桥接 zip');
 });
 
@@ -196,17 +196,17 @@ test('单独发 web 与 cli：component.json 版本源、新命名 zip 与文档
   const registryBefore = fs.readFileSync(path.join(dir, 'releases', 'registry.json'));
 
   const web = await runRelease({ root: dir, target: 'web', bump: 'patch', notes: ['Web 独立发版测试'], installLocal: true });
-  assert.equal(web.version, '4.0.2');
-  assert.equal(readJson(path.join(dir, 'components', 'web', 'component.json')).version, '4.0.2');
-  assert.equal(readJson(path.join(dir, 'manifest.json')).version, '4.0.2');
-  assert.equal(readJson(path.join(dir, 'package.json')).version, '4.0.2');
-  assert.equal(readJson(path.join(dir, 'package-lock.json')).packages[''].version, '4.0.2');
-  assert.ok(web.zipPaths[0].endsWith('releases/web/kcm-web-v4.0.2.zip'));
+  assert.equal(web.version, '4.0.3');
+  assert.equal(readJson(path.join(dir, 'components', 'web', 'component.json')).version, '4.0.3');
+  assert.equal(readJson(path.join(dir, 'manifest.json')).version, '4.0.3');
+  assert.equal(readJson(path.join(dir, 'package.json')).version, '4.0.3');
+  assert.equal(readJson(path.join(dir, 'package-lock.json')).packages[''].version, '4.0.3');
+  assert.ok(web.zipPaths[0].endsWith('releases/web/kcm-web-v4.0.3.zip'));
   assert.match(web.installSummary, /手动安装目标/);
   const webEntries = readZip(fs.readFileSync(web.zipPaths[0]));
-  assert.ok(webEntries.get('README.md').data.toString('utf8').includes('kcm-web-v4.0.2.zip'), 'Web 包内 README 应已是新链接');
+  assert.ok(webEntries.get('README.md').data.toString('utf8').includes('kcm-web-v4.0.3.zip'), 'Web 包内 README 应已是新链接');
   assert.ok(webEntries.get('dist/background.js').data.toString('utf8').includes('www.kimi.com'), 'Web 包内 background.js 应包含当前源码');
-  assert.equal(JSON.parse(webEntries.get('component.json').data.toString('utf8')).version, '4.0.2');
+  assert.equal(JSON.parse(webEntries.get('component.json').data.toString('utf8')).version, '4.0.3');
   assert.ok(registryBefore.equals(fs.readFileSync(path.join(dir, 'releases', 'registry.json'))), 'web 发版不应改组件 registry');
 
   const cli = await runRelease({ root: dir, target: 'cli', bump: 'minor', notes: ['CLI 独立发版测试'], installLocal: true });
@@ -225,9 +225,9 @@ test('单独发 preview：独立升版且不改其他组件注册表项', async 
   const dir = makeFixture(t);
   const beforeOthers = nonTargetRegistryState(dir, 'preview');
   const result = await runRelease({ root: dir, target: 'preview', bump: 'patch', notes: ['预览独立发版测试'] });
-  assert.equal(result.version, '0.1.2');
+  assert.equal(result.version, '0.1.3');
   assertNonTargetUnchanged(dir, 'preview', beforeOthers);
-  assert.ok(fs.existsSync(path.join(dir, 'releases', 'preview', 'kcm-preview-v0.1.2.zip')));
+  assert.ok(fs.existsSync(path.join(dir, 'releases', 'preview', 'kcm-preview-v0.1.3.zip')));
 });
 
 test('打包后技能 zip 内脚本：check-update.mjs 与 kcmctl.mjs 各自只执行自己的 main 且退出码为 0', async (t) => {
@@ -274,19 +274,19 @@ test('打包后技能 zip 内脚本：check-update.mjs 与 kcmctl.mjs 各自只�
 
 test('release：Web 不带 --note 时用组件 changelog 原文节同步根 CHANGELOG；无记录且无 --note 拒绝并回滚', async (t) => {
   const dir = makeFixture(t);
-  fs.writeFileSync(path.join(dir, 'components', 'web', 'CHANGELOG.md'), '# Web 扩展更新记录\n\n## v4.0.2（2026-12-25）\n\n- 手写的 Web 新特性说明\n');
+  fs.writeFileSync(path.join(dir, 'components', 'web', 'CHANGELOG.md'), '# Web 扩展更新记录\n\n## v4.0.3（2026-12-25）\n\n- 手写的 Web 新特性说明\n');
   const webResult = await runRelease({ root: dir, target: 'web', bump: 'patch' });
-  assert.equal(webResult.version, '4.0.2');
+  assert.equal(webResult.version, '4.0.3');
   const rootChangelog = fs.readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8');
-  assert.match(rootChangelog, /^## v4\.0\.2（2026-12-25）/m, '根 changelog 顶部即新版本');
+  assert.match(rootChangelog, /^## v4\.0\.3（2026-12-25）/m, '根 changelog 顶部即新版本');
   assert.ok(rootChangelog.includes('- 手写的 Web 新特性说明'), '根 changelog 同步组件原文而非占位文字');
   assert.ok(!rootChangelog.includes('版本更新。'), '不写占位条目');
-  assert.equal((rootChangelog.match(/^## v4\.0\.2/gm) || []).length, 1, '同版本节只有一份');
+  assert.equal((rootChangelog.match(/^## v4\.0\.3/gm) || []).length, 1, '同版本节只有一份');
 
   // 组件与根都没有下一版内容且不带 --note：应拒绝，并完整回滚版本文件
   const componentFile = path.join(dir, 'components', 'web', 'component.json');
   const beforeVersion = fs.readFileSync(componentFile, 'utf8');
   await assert.rejects(runRelease({ root: dir, target: 'web', bump: 'minor' }), /未提供 --note/);
   assert.equal(fs.readFileSync(componentFile, 'utf8'), beforeVersion, '失败回滚 component.json 版本');
-  assert.equal(readJson(path.join(dir, 'manifest.json')).version, '4.0.2', '失败回滚 manifest.json 版本');
+  assert.equal(readJson(path.join(dir, 'manifest.json')).version, '4.0.3', '失败回滚 manifest.json 版本');
 });

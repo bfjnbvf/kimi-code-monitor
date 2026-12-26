@@ -187,14 +187,9 @@ async function executeCliScan(rootHandle, { directoryName, sourceKey }) {
       Array.isArray(result.failures) ? result.failures.length : 0
     );
     const fileCount = Number(result.fileCount) || 0;
-    const previousFileCount = canReuseIndex
-      ? (previousIndex?.files
-        ? Object.keys(previousIndex.files).length
-        : Number(previousState.fileCount) || 0)
-      : 0;
     const systemicFailure = failureCount > 0 && (
       fileCount === 0
-      || (previousFileCount > 0 && failureCount >= fileCount)
+      || failureCount >= fileCount
       || (failureCount > 20 && failureCount / fileCount > 0.5)
     );
     if (systemicFailure) {

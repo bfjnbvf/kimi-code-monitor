@@ -1,15 +1,22 @@
 # 发行与发布流程
 
-本仓库发版分两层，互不干扰：
+日常使用 `npm run release -- <id> --bump patch --note "更新说明"` 生成本地版本包。推送仓库后即可下载，各组件无需单独创建 GitHub Release。
 
-1. **日常发版（随时更新仓库货架）**：改哪个目标发哪个，版本号各管各的，统一走 `scripts/release.mjs`；只更新仓库 `releases/` 目录里的 zip、`registry.json`（仅限注册表组件）、文档下载直链和 `releases/SHA256SUMS`，**日常不建 GitHub Release、不打统一 tag**。用户侧：用 Skill 管理的组件直接从仓库注册表（`https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/registry.json`）拉取更新；手动下载的 Web / CLI 直接点 README 或文档里的仓库 zip 直链下载。
-2. **公告 Release（攒一批再发的 GitHub Release 告示牌）**：当面板（`panel`）升过版本、想正式汇总提醒一下大家时，用 `npm run announce` 发一次 GitHub Release，编号取当时面板版本号，正文附 Skill 提示词与手动链接，附件放 4 个最新包。它不影响仓库直链和 Skill 注册表更新节奏。
+- `releases/skill.json` 只列独立的管理技能，`releases/components.json` 列出面板、宠物、预览、搜索、Web、CLI。后两者只提供下载。
+- 过渡期继续生成 `releases/registry.json`，仅供旧版 Skill 从 https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/ 获取兼容更新。下文表中的 registry.json 均指此兼容目录。
+- 面板升版推送到 main，Linux 和 Windows CI 均通过后自动发布。也可以手动触发 CI 并选 publish，或本地运行 `npm run announce -- --publish`。以最近一次正式 Release 为基准。离线预览使用 `npm run announce -- --last v4.0.1`。
+- 第一个面板版本保留完整过渡入口，第二个版本提醒旧用户升级，第三个版本复核迁移测试与反馈后再移除旧代码。保留 4.0.1 静态资产、旧版说明头和指向最后可迁移技能的兼容目录，确保迟到的 3.x 用户仍能升级。
+- 在提交前运行 `node scripts/verify-catalogs.mjs`，校验各版本、包内清单、更新记录及哈希。
+
+## 4.0.2 一次性布局迁移
+
+周额度下线后，仅对布局版本低于 6 的旧配置调整末尾额度组，保存为版本 6。后续面板升版时保持这条迁移的判断边界不变，保留用户重新设置的宽度、位置和显隐。面板版本与布局版本独立。
 
 ## 统一 components 格式与版本真源
 
 所有发布目标统一使用 `components/<id>/component.json` 作为版本唯一真源、`components/<id>/CHANGELOG.md` 作为组件更新记录源；版本号各自独立，不要求一致。包与 zip 统一按 `kcm-<id>-v<version>.zip` 命名放进 `releases/<id>/`。
 
-| 目标 / target | 版本唯一真源 | 更新记录源 | 统一 zip（`releases/<id>/` 下） | 是否进 `registry.json` |
+| 目标 / target | 版本唯一真源 | 更新记录源 | 统一 zip（`releases/<id>/` 下） | 是否进旧版兼容目录 `registry.json` |
 |---|---|---|---|---|
 | Web 浏览器扩展（`web`） | `components/web/component.json`（打包/发版时自动同步 `manifest.json`、`package.json`、`package-lock.json` 与 zip 内 `component.json`） | `components/web/CHANGELOG.md`（发版同时同步根 `CHANGELOG.md`） | `kcm-web-v<version>.zip` | 否（手动下载安装） |
 | 面板 / 桌面补丁（`panel`） | `components/panel/component.json` | `components/panel/CHANGELOG.md` | `kcm-panel-v<version>.zip`（**只打一个两用包**） | 是，只更新 `panel` 项 |
@@ -40,7 +47,7 @@ npm run release -- <target> [--bump patch|minor|major | --version x.y.z] [--note
    - `cli`：更新 `README.md` / `README.en.md` / `docs/CLI-HUD.md`；
    - `panel`：更新 `docs/DESKTOP-PATCH.md`（手动补丁链接指向与注册表相同的 `releases/panel/kcm-panel-...zip`）及 README 中如有涉及的面板包链接。
 4. 只打包目标 zip（`web` / `cli` 会先跑构建）并校验包内版本一致。`panel` 只产 `kcm-panel` 一个包。
-5. **只有注册表组件**（`skill` / `panel` / `pet` / `preview` / `search`）才更新 `releases/registry.json` 中对应一项，并用 `parseRegistry` 校验全表；`web` 和 `cli` 绝不改动 `registry.json`。
+5. 生成独立技能描述 `skill.json` 与六项组件目录 `components.json`。过渡期内，**只有旧版可管理的项目**（`skill` / `panel` / `pet` / `preview` / `search`）才更新 `releases/registry.json` 中对应一项，并用 `parseRegistry` 校验全表；`web` 和 `cli` 绝不改动 `registry.json`。
 6. 以作用域模式局部更新 `releases/SHA256SUMS` 中目标目录（`releases/<target>/`）的行并全量校验。
 7. **绝不修改 `skill/MAINTENANCE.md` 和 `release/bridge.json`**，不重打未升版组件的 zip 或改动其注册表项；任一步失败自动回滚所有已改文本/清单文件并清理本次新建 zip。
 8. 脚本只改本地工作区文件，不自动 `git commit` / `git push` / 建 GitHub Release。确认测试通过后手动提交并推送 `main` 即生效。
@@ -56,11 +63,11 @@ npm run release -- <target> [--bump patch|minor|major | --version x.y.z] [--note
 
 ## 攒着发的公告 Release（`npm run announce`）
 
-当希望把一段时间内攒下的改动正式汇总通知大家（尤其是手动下载 Web / CLI 的用户和关注 GitHub Releases 的人）时，发一个**公告型 GitHub Release**。
+推送 main 后，CI 在 Linux 测试和 Windows 安装检查通过后比对上一次正式 Release。面板升版时自动汇总各组件的更新并发出公告，标签指向通过检查的提交。同版本跳过公告。也可以手动触发工作流或运行下方脚本补发。
 
 ### 编号与防重号铁律
 1. **编号固定取面板版本**：`tag = v<components/panel/component.json 的 version>`（如面板 `4.1.0` → 标签 `v4.1.0`），标题为 `Kimi Code Monitor v4.1.0`。
-2. **只有面板升过版才发**：脚本对比上一次 Release 标签（可用 `--last` 显式指定，默认取本地最新 `v*` tag）里 `components/panel/component.json` 的版本；如果和当前面板版本相同（面板自上次 Release 没升版），**直接拒绝发布**。
+2. **只有面板升过版才发**：脚本对比上一次 Release 标签（可用 `--last` 显式指定，本地预览默认取本地最新 `v*` tag，正式发布默认查询 GitHub 最新正式 Release）里 `components/panel/component.json` 的版本；如果和当前面板版本相同（面板自上次 Release 没升版），**直接拒绝发布**。
 3. **重号就不发**：如果标签 `v<面板版本>` 已在本地 git 存在，或（在 `--publish` 时）远端 `origin` 标签 / GitHub Release 已存在，**直接报错拒绝**——绝不覆盖、不 `--clobber`、不加后缀。只改 Web / CLI 而未升面板版本时就不发公告 Release；仓库日常发版已让改动即时可用，公告攒到下次面板升版再发即可。
 4. **绝不碰冻结桥接 Release**：`v4.0.1` 桥接 Release 及其旧资产永远保留，任何发版/公告脚本都不修改 `bridge.json` / `skill/MAINTENANCE.md`。
 
@@ -118,11 +125,11 @@ npm run announce -- --publish
 
 ## 过渡期结束后的清理清单（到期一次性删除）
 
-触发条件：`v4.0.1` 桥接 Release 发布后经过约定观察期（例如 6–8 周或数个 minor 版本），确认 3.x / 技能 14.x 活跃用户已基本迁入 4.x。**本节所有改动必须在同一个「移除临时兼容」提交中成套完成，删完跑全量 `npm test` 与 `npm run lint` 验证零引用残留。**
+从面板 4.0.2 起计数，在第三次面板正式发布后复核迁移测试和反馈，确认 3.x / 技能 14.x 活跃用户已基本迁入 4.x。**本节所有改动必须在同一个「移除临时兼容」提交中成套完成，删完跑全量 `npm test` 与 `npm run lint` 验证零引用残留。**
 
 ### 第一批：随桥接层一起删除
 1. 删除配置文件 `release/bridge.json`。删除前先确认 `packSkill` 的桥接副本分支已不读取它（目前 `packSkill` 仅在 `!componentOnly` 且未显式传 `outFile`/`mainOutFile` 时才读 `bridge.json`；清理时建议把 `packSkill` 的 `mainTarget`/`outFile` 桥接副本逻辑与 `sha256sums.mjs` 的 `readBridgeConfig` / `mainReleaseAssets` 中 `bridge.skillAsset` 引用一并简化为纯 `kcm-skill-v<版本>.zip`，或把 `bridge.skillAsset` 写死在清理前的最后一次过渡配置里后随第一批一起删净）。
-2. `skill/MAINTENANCE.md`：删除顶部 5 行头字段（`skill-version`、`patch-version`、`repo`、`skill-download`、`patch-download`）及过渡兼容 HTML 注释。若计划**整文件退役 `MAINTENANCE.md`**，必须**先**修改 `skill/scripts/kcmctl.mjs` 的 `installSkill`（约 353–357 行）：当前它硬校验技能包内存在 `MAINTENANCE.md`，否则抛「技能包缺少…核心文件」。退役前须把核心文件校验改为 `component.json` + `scripts/kcmctl.mjs`，并把 `MAINTENANCE.md` 更新记录收编到 `components/skill/CHANGELOG.md`；同时 grep 全仓确认无其它运行时读取 `MAINTENANCE.md`。
+2. 保留 `skill/MAINTENANCE.md` 顶部 5 行头字段（`skill-version`、`patch-version`、`repo`、`skill-download`、`patch-download`）及旧版下载入口。冻结 `releases/registry.json` 到最后一个支持迁移的技能版本，改由发布脚本直接维护另两份目录。若计划**整文件退役 `MAINTENANCE.md`**，必须**先**修改 `skill/scripts/kcmctl.mjs` 的 `installSkill`（约 353–357 行）：当前它硬校验技能包内存在 `MAINTENANCE.md`，否则抛「技能包缺少…核心文件」。退役前须把核心文件校验改为 `component.json` + `scripts/kcmctl.mjs`，并把 `MAINTENANCE.md` 更新记录收编到 `components/skill/CHANGELOG.md`；同时 grep 全仓确认无其它运行时读取 `MAINTENANCE.md`。
 3. `skill/scripts/check-update.mjs`：删除标记为「临时过渡兼容层」的 `RELEASE_PATH`、`isOfficialReleaseDownload`、`parseMaintenance`、`decideUpdate`（以及仅被它们引用的辅助代码；`compareVersions` 若不再使用一并清理）。
 4. 同步清理测试（以下文件在 fixture 或断言中硬复制/引用了 `release/bridge.json`、`bridge.skillAsset` 或桥接头字段，漏改会 ENOENT 或断言失败）：
    - `tests/release-sync.test.js`：删除 `bridge.json` / `MAINTENANCE.md` 桥接字段、下载地址相关断言与本地 `isOfficialReleaseDownload` 辅助函数，保留各版本真源与 CHANGELOG 自洽守卫。

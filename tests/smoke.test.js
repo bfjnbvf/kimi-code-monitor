@@ -112,7 +112,7 @@ test('smoke：脚本装配后面板出现在侧边栏，包含模块与关键区
   }
 });
 
-test('smoke：Web 新套餐自动隐藏周卡并显示月卡，老套餐恢复周卡与月卡并存', async () => {
+test('smoke：Web 仅显示月卡，忽略旧周窗口', async () => {
   const { window } = createPage();
   const listeners = [];
   const resetAt = new Date(Date.now() + 4 * 86400e3).toISOString();
@@ -131,17 +131,17 @@ test('smoke：Web 新套餐自动隐藏周卡并显示月卡，老套餐恢复�
     injectScript(window, 'dist/content.js');
     await tick(window, 30);
     const weekModule = window.document.querySelector('.ksb-module[data-module="quotaWeek"]');
-    assert.equal(weekModule.style.display, 'none');
-    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
+    assert.equal(weekModule, null);
+    assert.equal(window.document.getElementById('ksb-week-label'), null);
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
     assert.ok(!window.document.querySelector('.ksb-module[data-module="quotaMonth"]').classList.contains('ksb-span-2'));
 
     currentResponse = weekResponse;
     for (const listener of listeners) listener({ type: 'auth.completed' }, {}, () => {});
     await tick(window, 30);
-    assert.equal(weekModule.style.display, '');
-    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
-    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '39%');
+    assert.equal(weekModule, null);
+    assert.equal(window.document.getElementById('ksb-week-label'), null);
+    assert.equal(window.document.getElementById('ksb-week-pct'), null);
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '49%');
   } finally {
     window.close();
@@ -172,8 +172,8 @@ test('smoke：远端真实 snake_case 响应驱动月卡，≡ 菜单无口径�
     injectScript(window, 'dist/content.js', { allowSyntheticGestures: true });
     await tick(window, 30);
     assert.equal(window.document.getElementById('ksb-5h-pct').textContent, '6%');
-    assert.equal(window.document.getElementById('ksb-week-label').textContent, '本周');
-    assert.equal(window.document.getElementById('ksb-week-pct').textContent, '3%');
+    assert.equal(window.document.getElementById('ksb-week-label'), null);
+    assert.equal(window.document.getElementById('ksb-week-pct'), null);
     assert.equal(window.document.getElementById('ksb-month-label').textContent, '本月');
     assert.equal(window.document.getElementById('ksb-month-pct').textContent, '61%');
 

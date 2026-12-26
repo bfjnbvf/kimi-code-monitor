@@ -54,15 +54,31 @@ test('冻结桥接技能包（15.1 kcmctl）可完成 migrate 并离线升级新
 
   // 2. 用冻结 kcmctl 从注册表离线安装当前仓库的 4.0.1 面板
   const repoRegistryFile = path.join(ROOT, 'releases', 'registry.json');
-  const installOut = JSON.parse(runBridgeCtl(['install', 'panel', '--app', dist, '--json'], repoRegistryFile, ROOT));
+  const frozenFile = path.join(tmp, 'frozen.json');
+  const frozen = JSON.parse(fs.readFileSync(repoRegistryFile, 'utf8'));
+  const oldPath = 'releases/panel/kcm-panel-v4.0.1.zip';
+  frozen.components.panel = {
+    version: '4.0.1', changelog: '过渡面板',
+    url: 'https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/' + oldPath,
+    sha256: sha256File(path.join(ROOT, oldPath))
+  };
+  fs.writeFileSync(frozenFile, JSON.stringify(frozen));
+  const installOut = JSON.parse(runBridgeCtl(['install', 'panel', '--app', dist, '--json'], frozenFile, ROOT));
   assert.ok(installOut, 'install 应输出 JSON');
   assert.equal(fs.readFileSync(path.join(dist, 'kcm', 'VERSION'), 'utf8').trim(), '4.0.1');
+
+  // 真实的全新登记应能从 15.1 一次升级到当前技能和面板，包含换用新技能继续执行的路径。
+  runBridgeCtl(['update', '--all', '--app', dist, '--json'], repoRegistryFile, ROOT);
+  const actual = JSON.parse(fs.readFileSync(path.join(kimiHome, 'kcm', 'installed.json'), 'utf8'));
+  assert.equal(actual.components.skill.version, frozen.components.skill.version);
+  assert.equal(actual.components.panel.version, JSON.parse(fs.readFileSync(repoRegistryFile)).components.panel.version);
+  assert.equal(fs.readFileSync(path.join(dist, 'kcm', 'VERSION'), 'utf8').trim(), actual.components.panel.version);
 
   // 3. 构造 3.x 旧 schemaVersion=1 记录并跑冻结 kcmctl migrate
   const installedFile = path.join(kimiHome, 'kcm', 'installed.json');
   fs.writeFileSync(installedFile, JSON.stringify({
     schemaVersion: 1,
-    components: { panel: { version: '4.0.1', enabled: true } },
+    components: { skill: { version: '15.1', enabled: true }, panel: { version: '4.0.1', enabled: true } },
   }));
   runBridgeCtl(['migrate', '--app', dist, '--json'], repoRegistryFile, ROOT);
   const migrated = JSON.parse(fs.readFileSync(installedFile, 'utf8'));
@@ -110,4 +126,10 @@ test('冻结桥接技能包（15.1 kcmctl）可完成 migrate 并离线升级新
   assert.equal(fs.readFileSync(path.join(dist, 'kcm', 'VERSION'), 'utf8').trim(), '4.1.0', '升级后客户端 kcm/VERSION 应为 4.1.0');
   const after = JSON.parse(fs.readFileSync(installedFile, 'utf8'));
   assert.deepEqual(after.components.panel, { version: '4.1.0', status: 'enabled' });
+
+  // 旧版 update --all 先切换技能，再由新版接管；领先的面板不得降级。
+  runBridgeCtl(['update', '--all', '--app', dist, '--json'], repoRegistryFile, ROOT);
+  const upgraded = JSON.parse(fs.readFileSync(installedFile, 'utf8'));
+  assert.equal(upgraded.components.skill.version, frozen.components.skill.version);
+  assert.deepEqual(upgraded.components.panel, after.components.panel);
 });

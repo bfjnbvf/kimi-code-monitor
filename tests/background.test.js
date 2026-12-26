@@ -120,22 +120,22 @@ async function loadBackground({ local = {}, fetchImpl = async () => { throw new 
 test('额度预警按原始百分比判断，不因四舍五入提前触发', async () => {
   const app = await loadBackground();
 
-  await app.run(`evaluateQuotaAlerts({ usage: { limit: 1000, used: 795 } })`);
+  await app.run(`evaluateQuotaAlerts({ monthTotal: { usedRatio: 0.795 } })`);
   assert.equal(app.notifications.length, 0);
 
-  await app.run(`evaluateQuotaAlerts({ usage: { limit: 1000, used: 800 } })`);
+  await app.run(`evaluateQuotaAlerts({ monthTotal: { usedRatio: 0.8 } })`);
   assert.equal(app.notifications.length, 1);
-  assert.equal(app.notifications[0].id, 'quota-week-80');
+  assert.equal(app.notifications[0].id, 'quota-month-80');
 
-  await app.run(`evaluateQuotaAlerts({ usage: { limit: 1000, used: 949 } })`);
+  await app.run(`evaluateQuotaAlerts({ monthTotal: { usedRatio: 0.949 } })`);
   assert.equal(app.notifications.length, 1);
 
-  await app.run(`evaluateQuotaAlerts({ usage: { limit: 1000, used: 950 } })`);
+  await app.run(`evaluateQuotaAlerts({ monthTotal: { usedRatio: 0.95 } })`);
   assert.equal(app.notifications.length, 2);
-  assert.equal(app.notifications[1].id, 'quota-week-95');
+  assert.equal(app.notifications[1].id, 'quota-month-95');
 });
 
-test('月套餐顶层 usage 占位不触发周预警也不写 0% 周快照，周预警优先认 limit_7d', async () => {
+test('月套餐顶层 usage 占位不触发周预警也不写 0% 周快照，忽略 limit_7d', async () => {
   const app = await loadBackground();
   const accountId = 'acc-month-only-test';
   const monthBody = {
@@ -150,7 +150,7 @@ test('月套餐顶层 usage 占位不触发周预警也不写 0% 周快照，周
   await app.run(`recordQuotaSnapshot(${JSON.stringify(monthBody)}, ${JSON.stringify(accountId)})`);
   assert.equal(app.notifications.filter((n) => n.id.startsWith('quota-week-')).length, 0);
   const todayKey = KimiMetrics.usageDayKey(new Date());
-  assert.equal(app.local.quotaSnapshots[accountId][todayKey].week, null);
+  assert.equal(app.local.quotaSnapshots[accountId][todayKey].month, 0.4924 * 100);
   assert.equal(app.local.quotaSnapshots[accountId][todayKey]['5h'], 6);
 
   const bothBody = {
@@ -161,7 +161,7 @@ test('月套餐顶层 usage 占位不触发周预警也不写 0% 周快照，周
     }
   };
   await app.run(`evaluateQuotaAlerts(${JSON.stringify(bothBody)}, ${JSON.stringify(accountId)})`);
-  assert.deepEqual(app.notifications.filter((n) => n.id.startsWith('quota-week-')).map((n) => n.id), ['quota-week-80']);
+  assert.deepEqual(app.notifications.filter((n) => n.id.startsWith('quota-week-')).map((n) => n.id), []);
 });
 
 test('过期 token 刷新失败时 auth.status 不再误报已授权', async () => {
@@ -197,7 +197,7 @@ test('额度响应会等待预警状态与每日快照落盘后再结束', async
     fetchImpl: async () => ({
       ok: true,
       status: 200,
-      async json() { return { limits: [], usage: { limit: 100, used: 85 } }; }
+      async json() { return { limits: [], monthTotal: { usedRatio: 0.85 } }; }
     })
   });
 
@@ -205,7 +205,7 @@ test('额度响应会等待预警状态与每日快照落盘后再结束', async
   assert.equal(state.ok, true);
   // 返回时预警状态与当日快照均已落盘（used 85 越过 80% 档）
   const alertStates = Object.values(app.local.quotaAlertState || {});
-  assert.ok(alertStates[0]?.week?.notified80, '预警状态应已写入');
+  assert.ok(alertStates[0]?.month?.notified80, '预警状态应已写入');
   const todayKey = KimiMetrics.usageDayKey(new Date());
   const accountId = Object.keys(app.local.quotaSnapshots || {})[0];
   assert.ok(app.local.quotaSnapshots?.[accountId]?.[todayKey], '当日额度快照应按账户写入');
@@ -402,14 +402,14 @@ test('fetchQuota 按账户 id 单飞：同账户并发共享一次网络请求',
 
 test('额度预警在窗口回落后重新触发', async () => {
   const app = await loadBackground();
-  await app.run(`evaluateQuotaAlerts({ usage: { limit: 100, used: 85 } })`);
+  await app.run(`evaluateQuotaAlerts({ monthTotal: { usedRatio: 0.85 } })`);
   assert.equal(app.notifications.length, 1);
-  assert.equal(app.notifications[0].id, 'quota-week-80');
+  assert.equal(app.notifications[0].id, 'quota-month-80');
 
-  await app.run(`evaluateQuotaAlerts({ usage: { limit: 100, used: 70 } })`);
-  await app.run(`evaluateQuotaAlerts({ usage: { limit: 100, used: 86 } })`);
+  await app.run(`evaluateQuotaAlerts({ monthTotal: { usedRatio: 0.7 } })`);
+  await app.run(`evaluateQuotaAlerts({ monthTotal: { usedRatio: 0.86 } })`);
   assert.equal(app.notifications.length, 2);
-  assert.equal(app.notifications[1].id, 'quota-week-80');
+  assert.equal(app.notifications[1].id, 'quota-month-80');
 });
 
 test('MV3 SW 重启后将 scanning 状态恢复为失败', async () => {

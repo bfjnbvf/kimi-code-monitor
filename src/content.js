@@ -1,3 +1,4 @@
+import { REFRESH, visibleInterval } from './refresh.js';
 /**
  * Kimi Code Monitor 内容脚本（编排层）
  *
@@ -79,12 +80,12 @@ import { allowSensitiveLocalData } from './content/data-boundary.js';
 
 // ESM 静态依赖：缺失即加载失败，错误会直接在控制台可见，不再需要运行时守卫。
 
-const QUOTA_INTERVAL_MS = 60_000;
+const QUOTA_INTERVAL_MS = REFRESH.slow;
 // 路由轮询：等待 SPA 渲染侧栏 / 感知会话路由与凭据变化。静态匹配覆盖所有
-// localhost 端口——无关的本地应用页面不该陪跑 1Hz，连续冷轮询后降到 5s；
+// localhost 端口——无关的本地应用页面不该陪跑 1Hz，连续冷轮询后降到 10s；
 // 页面一旦出现 Kimi Web 迹象（侧栏面板/凭据/会话路由）立即恢复 1s。
-const ROUTE_POLL_WARM_MS = 1_000;
-const ROUTE_POLL_COLD_MS = 5_000;
+const ROUTE_POLL_WARM_MS = REFRESH.clock;
+const ROUTE_POLL_COLD_MS = REFRESH.fallback;
 const ROUTE_POLL_COLD_AFTER_TICKS = 10;
 const CREDENTIAL_STORAGE_KEY = 'kimi-web.server-credential';
 const BOOKMARKS_FEATURE_STORAGE_KEY = 'kimiFeatureBookmarks';
@@ -118,7 +119,7 @@ function getSessionId() {
 
 function manualRefresh() {
   setConnectionHint('正在刷新…');
-  // 手动刷新绕过 background 的 30s 缓存，强制重拉 5h/本周/本月额度
+  // 手动刷新绕过 background 的 30s 缓存，强制重拉 5h/本月额度
   fetchQuota(true);
   if (panel.cliUsageConnected) {
     chrome.runtime.sendMessage({ type: 'cli.usage.refresh' }).catch(() => {});
@@ -196,8 +197,8 @@ async function activatePage() {
   activationPromise = null;
   if (disposed) return;
   pageActivated = true;
-  quotaTimer = setInterval(fetchQuota, QUOTA_INTERVAL_MS);
-  if (allowSensitiveLocalData()) externalTimer = setInterval(fetchExternalProviders, QUOTA_INTERVAL_MS);
+  quotaTimer = visibleInterval(fetchQuota, QUOTA_INTERVAL_MS);
+  if (allowSensitiveLocalData()) externalTimer = visibleInterval(fetchExternalProviders, QUOTA_INTERVAL_MS);
 }
 
 function checkPageState() {
@@ -354,8 +355,8 @@ function dispose() {
   // 侧栏改造的全局 class 一并移除，避免扩展重载后样式残留无法关闭
   document.documentElement.classList.remove('ksb-sidebar-tidy');
   conn.dispose();
-  if (quotaTimer) clearInterval(quotaTimer);
-  if (externalTimer) clearInterval(externalTimer);
+  if (quotaTimer) quotaTimer();
+  if (externalTimer) externalTimer();
   externalTimer = null;
   disposeRender();
   disposeUsageDaily();
@@ -378,6 +379,9 @@ function dispose() {
     // 扩展上下文失效时监听器会随上下文一起销毁
   }
   window.removeEventListener('pagehide', handlePageHide);
+  document.removeEventListener('visibilitychange', pollRouteState);
+  window.removeEventListener('popstate', pollRouteState);
+  window.navigation?.removeEventListener('currententrychange', pollRouteState);
   window.removeEventListener('pageshow', handlePageShow);
   panel.els = null;
 }
@@ -425,9 +429,11 @@ function setBookmarksEnabled(enabled) {
 let coldRouteTicks = 0;
 
 function pollRouteState() {
+  if (routeTimer) clearTimeout(routeTimer);
+  if (document.hidden) return;
   checkPageState();
   if (disposed) return;
-  coldRouteTicks = pageShowsKimiWebSigns() ? 0 : coldRouteTicks + 1;
+  coldRouteTicks = pageShowsKimiWebSigns() && (!pageActivated || !window.navigation) ? 0 : coldRouteTicks + 1;
   routeTimer = setTimeout(
     pollRouteState,
     coldRouteTicks >= ROUTE_POLL_COLD_AFTER_TICKS ? ROUTE_POLL_COLD_MS : ROUTE_POLL_WARM_MS
@@ -437,6 +443,9 @@ function pollRouteState() {
 function init() {
   pollRouteState();
   window.addEventListener('pagehide', handlePageHide);
+  document.addEventListener('visibilitychange', pollRouteState);
+  window.addEventListener('popstate', pollRouteState);
+  window.navigation?.addEventListener('currententrychange', pollRouteState);
   window.addEventListener('pageshow', handlePageShow);
   chrome.storage.onChanged.addListener(handleStorageChanged);
   chrome.runtime.onMessage.addListener(handleRuntimeMessage);

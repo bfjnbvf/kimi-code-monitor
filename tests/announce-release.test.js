@@ -134,6 +134,7 @@ async function makeAnnounceFixture(t) {
   // 干净基线 changelog（与基线版本一一对应，不带仓库里预写的未发版 v4.0.2 节）
   setCompVersion(dir, 'panel', '4.0.0');
   setCompVersion(dir, 'skill', '15.1');
+  fs.writeFileSync(path.join(dir, 'components/skill/CHANGELOG.md'), '# Skill\n\n## v15.1（2026-12-20）\n\n- 基线\n');
   setCompVersion(dir, 'web', '4.0.1');
   setCompVersion(dir, 'cli', '4.0.1');
   fs.writeFileSync(path.join(dir, 'components', 'panel', 'CHANGELOG.md'), '# 面板\n\n## v4.0.0（2026-12-20）\n\n- 旧面板条目\n');
@@ -185,6 +186,7 @@ test('announce 新路径不存在时回退旧 changelog 路径（web 读根、cl
   const cliCompNew = path.join(dir, 'components', 'cli', 'CHANGELOG.md');
   const savedWeb = fs.readFileSync(webCompNew, 'utf8');
   const savedCli = fs.readFileSync(cliCompNew, 'utf8');
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '# Web\n\n## v4.0.1（2026-12-22）\n\n- 旧 Web 条目\n');
   fs.rmSync(webCompNew);
   fs.rmSync(cliCompNew);
   fs.writeFileSync(path.join(dir, 'src', 'cli-hud', 'CHANGELOG.md'), '# CLI\n\n## v4.0.1（2026-12-22）\n\n- 旧 CLI 条目\n');
