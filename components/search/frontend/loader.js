@@ -27,6 +27,16 @@
     .kcs-results{display:none;flex:1;min-height:0;overflow-y:auto}
     .kcs-results.on{display:block}
     .kcs-results .sd-list{display:block;padding:4px 8px;max-height:none;overflow-y:auto}
+    /* 客户端的 Vue 作用域标识随构建变化，结果行只依赖主题变量。 */
+    .kcs-results button.sd-row{appearance:none;display:flex;flex-direction:column;gap:2px;box-sizing:border-box;width:100%;margin:0;padding:var(--space-2,8px) var(--space-3,12px);border:0;border-radius:var(--radius-md,8px);box-shadow:none;background:transparent;cursor:pointer;text-align:left;font:inherit;color:var(--color-text,inherit)}
+    .kcs-results .sd-row:hover{background:var(--color-hover,rgba(127,127,127,.1))}
+    .kcs-results .sd-row:focus-visible{background:var(--color-selected,rgba(127,127,127,.15));outline:2px solid var(--color-accent,Highlight);outline-offset:-2px}
+    .kcs-results .sd-line1,.kcs-results .sd-line2{display:flex;min-width:0;align-items:baseline;gap:var(--space-2,8px)}
+    .kcs-results .sd-title,.kcs-results .sd-meta-ws{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .kcs-results .sd-title{flex:1;font-size:var(--text-base,14px)}
+    .kcs-results .sd-time{flex:none;font-size:var(--text-xs,12px);color:var(--color-text-faint,inherit)}
+    .kcs-results .sd-line2{align-items:center;gap:var(--space-1,4px);font-size:var(--text-xs,12px);color:var(--color-text-muted,inherit)}
+    .kcs-results .sd-meta-ws:first-child{max-width:40%}
     .kcs-results .sd-row mark,.kcs-results .sd-row .sd-title mark,.kcs-results .sd-row .sd-line2 mark{background:#ffe08a!important;color:#1f2328!important;font-weight:600!important;border-radius:3px;padding:0 2px}
     .kcs-results .kcs-snippet-row{display:flex;align-items:flex-start;margin-top:2px}
     .kcs-results .sd-row .kcs-snippet{flex:1 1 auto;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:normal;text-overflow:clip;line-height:1.45;overflow-wrap:anywhere}
@@ -220,17 +230,16 @@
     const row = document.createElement('button');
     row.type = 'button';
     row.className = 'sd-row';
-    row.setAttribute('data-v-f41dd95d', '');
     const role = item.role === 'title' ? '会话标题' : item.role === 'user' ? '用户消息' : '模型回复';
     const more = item.other_matches > 0 ? ` · 另有 ${item.other_matches} 条` : '';
     const cleanSnippet = String(item.snippet ?? '').replace(/<\/?mark>/g, '');
     const safeTitle = highlight(item.title, terms);
     const snippetRow = item.role !== 'title' && cleanSnippet
-      ? `<span class="sd-line2 kcs-snippet-row" data-v-f41dd95d><span class="sd-meta-snippet kcs-snippet" data-v-f41dd95d>${highlight(cleanSnippet, terms)}</span></span>`
+      ? `<span class="sd-line2 kcs-snippet-row"><span class="sd-meta-snippet kcs-snippet">${highlight(cleanSnippet, terms)}</span></span>`
       : '';
     row.innerHTML = `
-      <span class="sd-line1" data-v-f41dd95d><span class="sd-title" data-v-f41dd95d>${safeTitle}</span><span class="sd-time" data-v-f41dd95d>${formatTime(item.ts)}</span></span>
-      <span class="sd-line2" data-v-f41dd95d><span class="sd-meta-ws" data-v-f41dd95d>${escapeHtml(item.workspace)}</span><span data-v-f41dd95d>·</span><span class="sd-meta-ws" data-v-f41dd95d>${role}${more}</span></span>
+      <span class="sd-line1"><span class="sd-title">${safeTitle}</span><span class="sd-time">${formatTime(item.ts)}</span></span>
+      <span class="sd-line2"><span class="sd-meta-ws">${escapeHtml(item.workspace)}</span><span>·</span><span class="sd-meta-ws">${role}${more}</span></span>
       ${snippetRow}`;
     row.addEventListener('click', () => openSession(item));
     return row;
@@ -297,7 +306,6 @@
     }
     const list = document.createElement('div');
     list.className = 'sd-list';
-    list.setAttribute('data-v-f41dd95d', '');
     appendResultRows(list, items, query);
     container.appendChild(list);
     renderLoadMore(container, state);

@@ -62,6 +62,14 @@ test('全文搜索前端挂载、携带令牌查询并安全渲染结果', async
   assert.ok(row.textContent.includes('alpha <img src=x onerror=alert(1)>'));
   assert.equal(row.querySelector('img'), null);
   assert.ok(row.querySelector('mark'));
+  // 无宿主 Vue 样式时也不能退回浏览器默认按钮外观。
+  assert.doesNotMatch(row.parentElement.outerHTML, /data-v-[0-9a-f]+/);
+  const style = window.getComputedStyle(row);
+  assert.equal(style.display, 'flex');
+  assert.equal(style.width, '100%');
+  assert.equal(style.textAlign, 'left');
+  assert.equal(style.borderTopWidth, '0px');
+  assert.equal(window.getComputedStyle(row.querySelector('.sd-line1')).display, 'flex');
   assert.ok(calls.some((call) => call.url.includes('/search?')));
   for (const call of calls) assert.equal(call.headers['X-Search-Token'], 'fixture-token');
   check.click();
