@@ -50,11 +50,14 @@ test('浏览器回归：popup 安装路径在真实 Chrome 中识别 opaqueredir
     await run('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath, '-days', '1', '-nodes', '-subj', '/CN=petdex.dev']);
     const installSrc = fs.readFileSync(path.join(ROOT, 'src', 'pet', 'install.js'), 'utf8');
     let port = 0;
+    // --dump-dom 在 load 后取快照。让图片请求等到页面完成异步断言数据的收集。
+    let finish;
+    const ready = new Promise(resolve => { finish = resolve; });
     server = https.createServer({ key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) }, (req, res) => {
       hits.push(req.url);
       if (req.url === '/harness.html') {
         res.setHeader('content-type', 'text/html');
-        res.end(`<!doctype html><html><body><pre id="out">pending</pre><script type="module">
+        res.end(`<!doctype html><html><body><img hidden src="/wait-for-result"><pre id="out">pending</pre><script type="module">
           import { fetchPetData, parseInput } from '/install.js';
           const out = {};
           const localHostOption = { allowedHosts: ['petdex.dev:${port}'], requireHttps: true };
@@ -73,7 +76,17 @@ test('浏览器回归：popup 安装路径在真实 Chrome 中识别 opaqueredir
             out.bareHostPort = 'unexpected-success';
           } catch (e) { out.bareHostPort = e.message; }
           document.getElementById('out').textContent = JSON.stringify(out);
+          await fetch('/result-ready', { method: 'POST' });
         </script></body></html>`);
+      } else if (req.url === '/wait-for-result') {
+        const timer = setTimeout(finish, 15000);
+        ready.then(() => {
+          clearTimeout(timer);
+          res.writeHead(204).end();
+        });
+      } else if (req.url === '/result-ready' && req.method === 'POST') {
+        finish();
+        res.writeHead(204).end();
       } else if (req.url === '/install.js') {
         res.setHeader('content-type', 'text/javascript');
         res.end(installSrc);
@@ -113,13 +126,13 @@ test('浏览器回归：popup 安装路径在真实 Chrome 中识别 opaqueredir
       '--ignore-certificate-errors',
       `--user-data-dir=${profile}`,
       '--host-resolver-rules=MAP petdex.dev 127.0.0.1',
-      '--virtual-time-budget=8000',
       '--dump-dom',
       `https://petdex.dev:${port}/harness.html`
     ], { encoding: 'utf8', timeout: 30000 });
 
     const match = dom.match(/<pre id="out">([^<]*)<\/pre>/);
     assert.ok(match, `未找到浏览器测试输出：${dom.slice(0, 500)}`);
+    assert.notEqual(match[1], 'pending', '浏览器未在 15 秒内完成请求');
     const result = JSON.parse(match[1]);
     assert.equal(result.ok, 'BrowserPet', `官方直连安装应成功：${JSON.stringify(result)}`);
     assert.match(result.redirInternal, /无法校验重定向目标/);
