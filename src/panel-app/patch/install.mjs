@@ -251,12 +251,28 @@ function install(appRoot, dist) {
   console.error('[install] 注：客户端大版本更新会清除面板文件（属预期）；届时重新执行本安装即可恢复，历史统计自动重新扫描补齐，已积累数据不受影响');
 }
 
+function injectedHash(html, src) {
+  const escaped = src.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = html.match(new RegExp(`<script\\b[^>]*\\bsrc=(["'])${escaped}\\?v=([^"']*)\\1[^>]*><\\/script>`));
+  return match ? match[2] : '';
+}
+
 function uninstall(dist) {
   const index = path.join(dist, 'index.html');
   const backup = index + BACKUP_SUFFIX;
   if (fs.existsSync(backup)) {
     try {
-      replaceIndex(index, stripLoaderTagLines(fs.readFileSync(backup, 'utf8')));
+      if (fs.existsSync(index)) {
+        const current = fs.readFileSync(index, 'utf8');
+        const stripped = stripLoaderTagLines(current);
+        const backupHtml = fs.readFileSync(backup, 'utf8');
+        const hash = injectedHash(current, LOADER_SRC);
+        const reconstructed = hash ? injectLoaderTag(backupHtml, hash) : null;
+        const next = reconstructed === current || stripped === backupHtml ? backupHtml : stripped;
+        if (next !== current) replaceIndex(index, next);
+      } else {
+        replaceIndex(index, stripLoaderTagLines(fs.readFileSync(backup, 'utf8')));
+      }
     } catch (error) {
       console.error(`[install] 还原 index.html 失败：${error?.message || error}`);
       console.error('[install] 备份仍在（index.html.bak-kcm），处理后重跑 --uninstall 即可');

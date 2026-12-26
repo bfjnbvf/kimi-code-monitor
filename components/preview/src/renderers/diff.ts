@@ -1,5 +1,7 @@
 import { loadEngine } from "../engine";
+import { DocumentSizeError } from "../document-size-error";
 import { t } from "../i18n";
+import { checkZipArchiveLimits } from "../zip-preflight";
 import { renderPaginatedHtml } from "./docx";
 
 export interface DiffRenderOptions {
@@ -17,6 +19,13 @@ export interface DiffResult {
 
 export async function renderDocxDiff(options: DiffRenderOptions): Promise<DiffResult> {
   const { baseBytes, currentBytes, host } = options;
+  for (const input of [baseBytes, currentBytes]) {
+    const zipCheck = checkZipArchiveLimits(input);
+    if (!zipCheck.ok) {
+      if (zipCheck.code === "limit") throw new DocumentSizeError(zipCheck.totalUncompressedBytes ?? input.byteLength, false, true);
+      throw new Error(t("archiveInvalid"));
+    }
+  }
   const engine = await loadEngine();
 
   const redlineDocx = await engine.compareDocuments(baseBytes, currentBytes, { authorName: t("diffAuthor") });

@@ -10,6 +10,19 @@ const META_TIMEOUT_MS = 4_000;
 const LIST_TIMEOUT_MS = 10_000;
 const HEAD_TIMEOUT_MS = 5_000;
 const FILE_TIMEOUT_MS = 30_000;
+const MAX_NON_206_INCREMENTAL_BYTES = 32 * 1024 * 1024;
+
+let missingMtimeCounter = 0;
+
+function httpStatusError(status, message = `HTTP ${status}`) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+function isExplicitNotFound(error) {
+  return error?.status === 404 || error?.code === 404 || error?.code === 'ENOENT';
+}
 
 export function normalizeLoopbackOrigin(rawOrigin) {
   let url;
@@ -48,7 +61,7 @@ async function fetchJson(fetchImpl, url, token, timeoutMs, init = {}) {
     headers: { ...authHeaders(token), ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
     signal: AbortSignal.timeout(timeoutMs)
   });
-  if (!response.ok) throw new Error(`本地服务 HTTP ${response.status}`);
+  if (!response.ok) throw httpStatusError(response.status, `本地服务 HTTP ${response.status}`);
   return response.json();
 }
 
@@ -75,7 +88,12 @@ async function resolveDataDir(base, token, fetchImpl) {
 async function listSubdirectories(base, token, dirPath, fetchImpl) {
   const url = `${base}/api/v1/fs:browse?path=${encodeURIComponent(dirPath)}`;
   const body = await fetchJson(fetchImpl, url, token, LIST_TIMEOUT_MS);
-  if (body && body.code !== undefined && body.code !== 0) throw new Error(body.msg || `fs:browse code ${body.code}`);
+  if (body && body.code !== undefined && body.code !== 0) {
+    const error = new Error(body.msg || `fs:browse code ${body.code}`);
+    error.code = body.code;
+    if (body.code === 404) error.status = 404;
+    throw error;
+  }
   const data = body?.data && typeof body.data === 'object' ? body.data : body;
   const entries = Array.isArray(data?.entries) ? data.entries : [];
   return entries
@@ -93,11 +111,13 @@ async function headWireMetadata(absPath, base, token, fetchImpl) {
     headers: authHeaders(token),
     signal: AbortSignal.timeout(HEAD_TIMEOUT_MS)
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const size = Number(response.headers.get('content-length'));
-  if (!Number.isFinite(size) || size < 0) throw new Error('缺少文件大小');
+  if (!response.ok) throw httpStatusError(response.status);
+  const rawSize = response.headers.get('content-length');
+  const size = Number(rawSize);
+  if (rawSize == null || rawSize === '' || !Number.isFinite(size) || size < 0) throw new Error('缺少文件大小');
   const parsedLm = Date.parse(response.headers.get('last-modified') || '');
-  const lastModified = Number.isFinite(parsedLm) ? parsedLm : 0;
+  // 缺 last-modified 时用每次 HEAD 都变化的负序号，避免 lastModified 恒 0 导致同尺寸重写被 unchanged 短路
+  const lastModified = Number.isFinite(parsedLm) ? parsedLm : -(++missingMtimeCounter);
   return { size, lastModified };
 }
 
@@ -110,13 +130,50 @@ async function readRangeBytes(absPath, start, end, base, token, fetchImpl) {
     headers: { ...authHeaders(token), Range: `bytes=${start}-${end - 1}` },
     signal: AbortSignal.timeout(FILE_TIMEOUT_MS)
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const buffer = await response.arrayBuffer();
+  if (!response.ok) throw httpStatusError(response.status);
   if (response.status === 206) {
+    const buffer = await response.arrayBuffer();
     if (buffer.byteLength !== expected) throw new Error('Range 响应长度不一致');
     return buffer;
   }
-  // 服务端未按 206 返回（整文件 200）：从完整缓冲中切片；若服务端既非 206 又截断则抛错保护 offset。
+  // 服务端忽略 Range 返回 200 全量：超大文件的增量区间直接抛错让上层回退目录句柄，
+  // 其余用流式读取丢弃 < start 的字节并在读满 end 后取消，避免整文件缓冲与反复下载。
+  const contentLength = Number(response.headers.get('content-length'));
+  if (start > 0 && Number.isFinite(contentLength) && contentLength > MAX_NON_206_INCREMENTAL_BYTES) {
+    throw new Error('本地服务未按 Range 返回且文件过大，请回退目录句柄扫描');
+  }
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let readOffset = 0;
+    try {
+      while (readOffset < end) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+        const chunkStart = readOffset;
+        const chunkEnd = chunkStart + chunk.byteLength;
+        readOffset = chunkEnd;
+        if (chunkEnd <= start || chunk.byteLength === 0) continue;
+        const from = Math.max(0, start - chunkStart);
+        const to = Math.min(chunk.byteLength, end - chunkStart);
+        if (to > from) chunks.push(chunk.subarray(from, to));
+      }
+    } finally {
+      try { await reader.cancel(); } catch {}
+      reader.releaseLock?.();
+    }
+    const collected = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+    if (collected < expected) throw new Error('Range 响应不完整');
+    const out = new Uint8Array(expected);
+    let writeOffset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, writeOffset);
+      writeOffset += chunk.byteLength;
+    }
+    return out.buffer;
+  }
+  const buffer = await response.arrayBuffer();
   if (buffer.byteLength >= end) return buffer.slice(start, end);
   throw new Error('Range 响应不完整');
 }
@@ -134,8 +191,10 @@ export async function createServerSessionsHandle({ origin, token = '', fetchImpl
       let agentDirs = [];
       try {
         agentDirs = await listSubdirectories(base, token, joinFsPath(sessionPath, 'agents'), fetchImpl);
-      } catch {
-        return;
+      } catch (error) {
+        // 仅明确不存在的 agents 目录视为无 wire 文件；401/403/5xx 等错误向上抛触发回退
+        if (isExplicitNotFound(error)) return;
+        throw error;
       }
       for (const agent of agentDirs) {
         const wireAbsPath = joinFsPath(agent.path, 'wire.jsonl');
@@ -143,9 +202,9 @@ export async function createServerSessionsHandle({ origin, token = '', fetchImpl
           name: agent.name,
           kind: 'directory',
           async getFileHandle(fileName) {
-            if (fileName !== 'wire.jsonl') throw new Error('not found');
-            // 预做一次 HEAD：404（尚未生成 wire）在这一步抛错被上层跳过，不进失败列表；
-            // 成功后的 size/mtime 供 getFile() 直接复用，不重复发请求。
+            if (fileName !== 'wire.jsonl') throw httpStatusError(404, 'not found');
+            // 预做一次 HEAD：404（尚未生成 wire）抛带 status=404 的错误供上层跳过，
+            // 其余非 ok 状态同样抛出；成功后的 size/mtime 供 getFile() 直接复用。
             const meta = await headWireMetadata(wireAbsPath, base, token, fetchImpl);
             return {
               name: 'wire.jsonl',
@@ -170,7 +229,7 @@ export async function createServerSessionsHandle({ origin, token = '', fetchImpl
     name: sessionDir.name,
     kind: 'directory',
     async getDirectoryHandle(name) {
-      if (name !== 'agents') throw new Error('not found');
+      if (name !== 'agents') throw httpStatusError(404, 'not found');
       return agentsHandleFor(sessionDir.path);
     }
   });
@@ -204,10 +263,10 @@ export async function createServerSessionsHandle({ origin, token = '', fetchImpl
     homeDir,
     async getDirectoryHandle(name) {
       if (name === 'sessions') return sessionsDirHandle;
-      throw new Error('not found');
+      throw httpStatusError(404, 'not found');
     },
     async getFileHandle(name) {
-      if (name !== 'config.toml') throw new Error('not found');
+      if (name !== 'config.toml') throw httpStatusError(404, 'not found');
       return {
         name: 'config.toml',
         async getFile() {

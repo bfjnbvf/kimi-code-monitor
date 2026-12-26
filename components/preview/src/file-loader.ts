@@ -1,22 +1,17 @@
+import { DocumentSizeError } from "./document-size-error";
 import { t } from "./i18n";
 import type { CachedFile } from "./types";
 
+export { DocumentSizeError };
+
 const fileCache = new Map<string, CachedFile>();
+const cacheWriteTickets = new Map<string, number>();
+let nextCacheWriteTicket = 0;
+let cacheGeneration = 0;
 let cachedBytesTotal = 0;
 const MAX_CACHE_BYTES = 96 * 1024 * 1024;
 export const AUTO_PREVIEW_BYTES = 10 * 1024 * 1024;
 export const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
-
-export class DocumentSizeError extends Error {
-  readonly size: number;
-  readonly requiresConfirmation: boolean;
-  constructor(size: number, requiresConfirmation: boolean) {
-    super(requiresConfirmation ? "large document requires confirmation" : "document exceeds preview limit");
-    this.name = "DocumentSizeError";
-    this.size = size;
-    this.requiresConfirmation = requiresConfirmation;
-  }
-}
 
 const confirmedLargeFiles = new Set<string>();
 
@@ -81,6 +76,8 @@ function touchEntry(key: string): CachedFile | undefined {
 }
 
 function clearFileCache() {
+  cacheGeneration += 1;
+  cacheWriteTickets.clear();
   fileCache.clear();
   cachedBytesTotal = 0;
   for (const url of mediaUrls.values()) {
@@ -95,9 +92,13 @@ function clearFileCache() {
   confirmedLargeFiles.clear();
 }
 
-function putCache(key: string, bytes: Uint8Array) {
+function putCache(key: string, bytes: Uint8Array, generation: number, ticket: number) {
+  if (generation !== cacheGeneration) return;
   if (!bytes.byteLength || bytes.byteLength > MAX_DOCUMENT_BYTES || bytes.byteLength > MAX_CACHE_BYTES) return;
   if (bytes.byteLength > AUTO_PREVIEW_BYTES && !confirmedLargeFiles.has(key)) return;
+  const lastTicket = cacheWriteTickets.get(key);
+  if (lastTicket !== undefined && ticket < lastTicket) return;
+  cacheWriteTickets.set(key, ticket);
   const prev = fileCache.get(key);
   if (prev) {
     cachedBytesTotal -= prev.bytes.byteLength;
@@ -151,6 +152,12 @@ export function normalizePath(path: string): string {
     // keep raw path
   }
   return p.replace(/\\/g, "/");
+}
+
+function estimateBase64Bytes(content: string): number {
+  const trimmed = content.replace(/\s+/g, "");
+  const padding = trimmed.endsWith("==") ? 2 : trimmed.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding);
 }
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -429,12 +436,14 @@ export async function loadBytes(rawPath: string): Promise<Uint8Array> {
     return cached.bytes;
   }
 
+  const generation = cacheGeneration;
+  const ticket = ++nextCacheWriteTicket;
   const endpoint = apiContext;
   const sessionId = getSessionId();
   if (!endpoint) throw new Error(t("errNoConnection"));
   if (!sessionId) {
     const bytes = await readGlobalBytes(endpoint, filePath);
-    putCache(filePath, bytes);
+    putCache(filePath, bytes, generation, ticket);
     return bytes;
   }
 
@@ -445,7 +454,7 @@ export async function loadBytes(rawPath: string): Promise<Uint8Array> {
   });
   if (!res.ok && isAbsoluteFilePath(filePath)) {
     const bytes = await readGlobalBytes(endpoint, filePath);
-    putCache(filePath, bytes);
+    putCache(filePath, bytes, generation, ticket);
     return bytes;
   }
   if (!res.ok) throw new Error(t("errReadFailed", { status: res.status }));
@@ -462,24 +471,29 @@ export async function loadBytes(rawPath: string): Promise<Uint8Array> {
     // fs:read 对较大文件会截断并标记 truncated；按 10 MB 自动预览与 50 MB 硬上限
     // 改用 :download，未声明长度时由流式读取在阈值处中止。
     const bytes = await downloadFullBytes(endpoint, sessionId, filePath, typeof data.path === "string" ? data.path : undefined);
-    putCache(filePath, bytes);
+    putCache(filePath, bytes, generation, ticket);
     return bytes;
   }
   if (typeof data.content !== "string") throw new Error(t("errEmptyFile"));
+  if (data.encoding === "base64") {
+    assertDocumentPreviewAllowed(estimateBase64Bytes(data.content), filePath);
+  }
   const bytes = data.encoding === "base64" ? base64ToBytes(data.content) : new TextEncoder().encode(data.content);
   assertDocumentPreviewAllowed(bytes.byteLength, filePath);
-  putCache(filePath, bytes);
+  putCache(filePath, bytes, generation, ticket);
   return bytes;
 }
 
 export async function refreshBytes(rawPath: string): Promise<Uint8Array> {
   const filePath = resolveFilePath(rawPath);
+  const generation = cacheGeneration;
+  const ticket = ++nextCacheWriteTicket;
   const endpoint = apiContext;
   const sessionId = getSessionId();
   if (!endpoint) throw new Error(t("errNoConnectionShort"));
   if (!sessionId) {
     const bytes = await readGlobalBytes(endpoint, filePath, true);
-    putCache(filePath, bytes);
+    putCache(filePath, bytes, generation, ticket);
     return bytes;
   }
 
@@ -491,7 +505,7 @@ export async function refreshBytes(rawPath: string): Promise<Uint8Array> {
   });
   if (!res.ok && isAbsoluteFilePath(filePath)) {
     const bytes = await readGlobalBytes(endpoint, filePath, true);
-    putCache(filePath, bytes);
+    putCache(filePath, bytes, generation, ticket);
     return bytes;
   }
   if (!res.ok) throw new Error(t("errRefreshFailed", { status: res.status }));
@@ -506,13 +520,16 @@ export async function refreshBytes(rawPath: string): Promise<Uint8Array> {
   const data = raw.data ?? raw.result ?? raw;
   if (data.truncated) {
     const bytes = await downloadFullBytes(endpoint, sessionId, filePath, typeof data.path === "string" ? data.path : undefined);
-    putCache(filePath, bytes);
+    putCache(filePath, bytes, generation, ticket);
     return bytes;
   }
   if (typeof data.content !== "string") throw new Error(t("errRefreshEmpty"));
+  if (data.encoding === "base64") {
+    assertDocumentPreviewAllowed(estimateBase64Bytes(data.content), filePath);
+  }
   const bytes = data.encoding === "base64" ? base64ToBytes(data.content) : new TextEncoder().encode(data.content);
   assertDocumentPreviewAllowed(bytes.byteLength, filePath);
-  putCache(filePath, bytes);
+  putCache(filePath, bytes, generation, ticket);
   return bytes;
 }
 

@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from service import ensure_token, secure_json_write
-from process_utils import process_alive
+from process_utils import process_alive, process_command
 
 COMPONENT = Path(__file__).resolve().parent
 KIMI_HOME = Path(os.environ.get("KIMI_CODE_HOME", Path.home() / ".kimi-code"))
@@ -138,8 +138,16 @@ class ControlHandler(BaseHTTPRequestHandler):
         self._send({"ok": True})
 
     def do_GET(self):
-        if not secrets.compare_digest(self.headers.get("X-Search-Token", ""), self.server.supervisor.token):
+        try:
+            token_bytes = self.headers.get("X-Search-Token", "").encode("latin-1")
+        except UnicodeEncodeError:
+            token_bytes = b""
+        expected = self.server.supervisor.token.encode("utf-8")
+        if not secrets.compare_digest(token_bytes, expected):
             self._send({"error": "unauthorized"}, 401)
+            return
+        if self.path == "/health":
+            self._send({"ok": True, "pid": os.getpid(), "client_pid": self.server.supervisor.args.client_pid})
             return
         if self.path != "/wake":
             self._send({"error": "not_found"}, 404)
@@ -149,6 +157,20 @@ class ControlHandler(BaseHTTPRequestHandler):
             self._send({"ok": True, "origin": state["origin"], "token": state["token"]})
         except RuntimeError as error:
             self._send({"ok": False, "error": str(error)}, 503)
+
+
+def healthy_control_supervisor(data_dir, script_path):
+    try:
+        state = json.loads((data_dir / "supervisor.json").read_text(encoding="utf-8"))
+        pid = int(state.get("pid") or 0)
+    except (OSError, ValueError, TypeError):
+        return False
+    if pid <= 0 or pid == os.getpid() or not process_alive(pid):
+        return False
+    command = process_command(pid)
+    if str(script_path) in command:
+        return True
+    return False
 
 
 def main():
@@ -167,8 +189,11 @@ def main():
     args.data_dir.chmod(0o700)
     try:
         control = ThreadingHTTPServer(("127.0.0.1", args.control_port), ControlHandler)
-    except OSError:
-        control = ThreadingHTTPServer(("127.0.0.1", 0), ControlHandler)
+    except OSError as error:
+        if healthy_control_supervisor(args.data_dir, COMPONENT / "supervisor.py"):
+            return
+        print(f"搜索守护进程控制端口 {args.control_port} 被占用，且无法确认为健康同实例：{error}", file=sys.stderr)
+        sys.exit(1)
     control.supervisor = supervisor
     secure_json_write(supervisor.control_state, {
         "origin": f"http://127.0.0.1:{control.server_port}",

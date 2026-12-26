@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import tty from 'node:tty';
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { STATUS_TEXT } from '../content/utils.js';
 import { normalizeUsage, totalInputTokens } from '../metrics.js';
@@ -10,6 +11,8 @@ const MAX_TAIL_BYTES = 512 * 1024;
 const MAX_TASK_FILES = 512;
 const MAX_TASK_BYTES = 64 * 1024;
 const TASK_SCAN_MS = 50;
+const MAX_STDIN_BYTES = 2 * 1024 * 1024;
+const QUOTA_LOCK_TTL_MS = 30_000;
 const ANSI = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g;
 const CONTROLS = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
 const DEFAULT_MODULES = ['status', 'model', 'thinking', 'permission', 'quotaPair', 'speed', 'cache', 'input', 'output', 'project'];
@@ -81,8 +84,11 @@ export function terminalWidth(maximum = 120) {
 
 export function moduleOptions(args) {
   const names = (flag, fallback) => {
-    if (!args.includes(flag)) return [...fallback];
-    const values = args[args.indexOf(flag) + 1].split(',').map(item => item.trim()).filter(Boolean);
+    const at = args.indexOf(flag);
+    if (at === -1) return [...fallback];
+    const raw = args[at + 1];
+    if (typeof raw !== 'string') throw new Error(`Missing value for ${flag}`);
+    const values = raw.split(',').map(item => item.trim()).filter(Boolean);
     if (!values.length || values.some(item => !OPTIONAL_MODULES.has(item))) throw new Error(`Invalid ${flag} module list`);
     return values;
   };
@@ -107,7 +113,7 @@ export function render(payload, activity = null, width = 120, color = true, modu
   const a = activity || {};
   const sequence = modules?.length ? modules : DEFAULT_MODULES;
   if (!sequence.length) throw new Error('At least one HUD module is required');
-  width = Math.max(20, Math.min(300, Math.trunc(width)));
+  width = Number.isFinite(width) ? Math.max(20, Math.min(300, Math.trunc(width))) : 120;
   const paint = (code, text) => color ? `\x1b[${code}m${text}\x1b[0m` : text;
   const muted = '38;2;139;153;173';
   const fallbackMode = clean(p.permissionMode, 12) || '模式未知';
@@ -194,7 +200,25 @@ export function render(payload, activity = null, width = 120, color = true, modu
     if (pairIndex > index) candidate.push(['quotaPair', groups.quotaPair]);
     if (cellWidth(joinGroups(candidate)) <= width) parts.push([name, groups[name]]);
   }
-  return joinGroups(parts);
+  const line = joinGroups(parts);
+  if (cellWidth(line) <= width) return line;
+  // 极窄宽度下 pinned 组合本身超宽：降级为紧凑单行并逐段按宽度预算保留
+  const compactPercent = (value) => {
+    const n = finite(value) ? Math.max(0, Math.min(100, value)) : null;
+    return paint(muted, `${n === null ? '--' : jsRound(n)}%`);
+  };
+  const compactGroups = {
+    status: paint(statusColor, '●'),
+    model: paint(`1;${statusColor}`, shorten(p.model || 'Kimi', Math.max(2, Math.min(10, width - 14)))),
+    quota5h: compactPercent(quota.fiveHour?.percent),
+    quotaWeek: compactPercent(quota[periodKey]?.percent),
+  };
+  let compact = sequence.filter(name => PINNED_MODULES.has(name) && compactGroups[name]).map(name => compactGroups[name]);
+  for (const name of sequence) {
+    if (PINNED_MODULES.has(name) || !groups[name]) continue;
+    if (cellWidth([...compact, groups[name]].join(' ')) <= width) compact = [...compact, groups[name]];
+  }
+  return compact.join(' ');
 }
 
 export function usageBucket(raw) {
@@ -409,25 +433,32 @@ export function readQuota(home) {
   } catch {}
   if (process.env.KIMI_CODE_STATUS_LINE === '1' && now - get(state, 'updatedAt', 0) > 60000) {
     const lock = path.join(directory, 'quota-refresh.lock');
+    const token = randomUUID();
     let acquired = false;
+    const releaseOwn = () => {
+      try {
+        const raw = fs.readFileSync(lock, 'utf8');
+        let currentToken = raw;
+        try { currentToken = JSON.parse(raw)?.token; } catch { /* legacy plain-text lock */ }
+        if (currentToken === token) fs.unlinkSync(lock);
+      } catch {}
+    };
     try {
       const script = typeof __filename === 'string' ? __filename : process.argv[1];
       const worker = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(script)), 'quota-worker.json'), 'utf8'));
       fs.mkdirSync(directory, { recursive: true });
       try {
-        if (now - fs.statSync(lock).mtimeMs > 30000) fs.unlinkSync(lock);
+        if (now - fs.statSync(lock).mtimeMs > QUOTA_LOCK_TTL_MS) fs.unlinkSync(lock);
       } catch {}
-      fs.writeFileSync(lock, String(now), { flag: 'wx' });
+      fs.writeFileSync(lock, JSON.stringify({ token, pid: process.pid, createdAt: now }), { flag: 'wx' });
       acquired = true;
-      const child = spawn(worker.node, [worker.script, '--home', home], {
+      const child = spawn(worker.node, [worker.script, '--home', home, '--lock-token', token], {
         stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32',
       });
-      child.on('error', () => {});
+      child.on('error', () => releaseOwn());
       child.unref();
     } catch {
-      if (acquired) {
-        try { fs.unlinkSync(lock); } catch {}
-      }
+      if (acquired) releaseOwn();
     }
   }
   if (state.status === 'no_quota' && now - get(state, 'updatedAt', 0) < 300000) return { empty: true };
@@ -443,14 +474,36 @@ function integerOption(value) {
   return number;
 }
 
+export function readStdin(maxBytes = MAX_STDIN_BYTES) {
+  const chunks = [];
+  let total = 0;
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  try {
+    while (total < maxBytes) {
+      const bytes = fs.readSync(0, buffer, 0, Math.min(buffer.length, maxBytes - total), null);
+      if (!bytes) break;
+      chunks.push(Buffer.from(buffer.subarray(0, bytes)));
+      total += bytes;
+    }
+  } catch {}
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
 export function main() {
   const args = process.argv[1]?.startsWith('--') ? process.argv.slice(1) : process.argv.slice(2);
-  const option = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback;
+  const option = (name, fallback) => {
+    const at = args.indexOf(name);
+    if (at === -1) return fallback;
+    return args[at + 1] === undefined ? fallback : args[at + 1];
+  };
   const configuredWidth = integerOption(option('--width', process.env.COLUMNS || 120));
   const width = terminalWidth(configuredWidth);
-  const input = fs.readFileSync(0).toString('utf8').replace(/^\uFEFF/, '');
-  const payload = JSON.parse(input);
-  if (!isRecord(payload)) throw new Error('Expected object');
+  const input = readStdin().replace(/^\uFEFF/, '');
+  let payload = {};
+  try {
+    const parsed = JSON.parse(input);
+    if (isRecord(parsed)) payload = parsed;
+  } catch {}
   const home = process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code');
   const activity = args.includes('--no-wire') ? {} : readActivity(home, payload.sessionId);
   if (!args.includes('--no-quota')) activity.quota = readQuota(home);

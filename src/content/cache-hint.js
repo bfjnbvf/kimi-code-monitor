@@ -1,9 +1,9 @@
 /**
  * 缓存提醒（桌面面板专属）
  *
- * 计时起点是「最后一次模型请求」，不是会话打开时间，也不是轮末：
- * 连续对话时每一轮都会续缓存，只有停下来才计时。数据来自 bridge.js 的
- * turn.started / turn.step.started（main agent），切会话时用快照 updated_at 落种。
+ * 计时起点是「最后一次模型请求活动」，不是会话打开时间：
+ * 连续对话时每一步都会续缓存。数据来自 bridge.js 的主代理 turn.started /
+ * turn.step.started / turn.step.completed / turn.ended，切会话时恢复缓存值或用快照 updated_at 落种。
  *
  * 四个槽位全部复用宠物模块现有 DOM，不发气泡：
  *   29–30 分钟：左上「对话缓存」/ 大字「即将过期」/ 左下「预估剩余」/ 右下倒计时
@@ -129,11 +129,18 @@ function sync() {
 
 /* ---------- 外部接口 ---------- */
 
-// 新请求/新一轮：缓存即将续上，立即回到常规状态
+// 新请求/新一轮：缓存即将续上，立即回到常规状态；单调递增且不超过当前时刻
 export function cacheHintTouch(at) {
-  panel.cacheHint.lastTouchAt = Number.isFinite(at) && at > 0 ? at : Date.now();
+  const now = Date.now();
+  const value = Number.isFinite(at) && at > 0 ? at : now;
+  panel.cacheHint.lastTouchAt = Math.min(now, Math.max(panel.cacheHint.lastTouchAt || 0, value));
   panel.cacheHint.stage = 'idle';
   restore();
+}
+
+// 面板结构重建后立即重绘（旧 DOM 的 painted 标记不能挡住新节点）
+export function syncCacheHint() {
+  sync();
 }
 
 // 切会话：用快照 updated_at 落种；传 0 表示无可用时间，按 idle

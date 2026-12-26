@@ -106,7 +106,7 @@ installBridge();
 const host = document.createElement('div');
 host.id = 'ksb-panel-host';
 if (typeof globalThis.__kcmMountInto === 'function') {
-  globalThis.__kcmMountInto(host);
+  if (!globalThis.__kcmMountInto(host)) document.body.appendChild(host);
 } else {
   document.body.appendChild(host);
 }

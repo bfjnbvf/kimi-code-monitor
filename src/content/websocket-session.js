@@ -18,6 +18,7 @@ import {
   noteAgentUsage,
   registerSessionAgent,
   pushStepSample,
+  updateStepSampleTiming,
   pushReplayedTurnDuration,
   markLastSampleTurnEnd,
   recordTurnDuration
@@ -52,6 +53,7 @@ export function createWebSocketSession(deps) {
   // ack 之后更新为当前水位（断线重连时只补发未见事件）
   let subscriptionCursor = 0;
   let replayIsHistory = false;
+  let replayBaseUsageSeq = null;
   let replaySamplesExpected = false;
 
   // durable 与 usage/turn 游标
@@ -100,7 +102,10 @@ export function createWebSocketSession(deps) {
 
   function handleStepCompleted(payload, agentId = 'main') {
     const key = stepEventKey(payload, agentId);
-    if (hasCompletedStep(key)) return;
+    if (hasCompletedStep(key)) {
+      if (updateStepSampleTiming(payload, agentId)) renderAll();
+      return;
+    }
     const usage = normalizeUsage(payload.usage || payload.token_usage);
 
     metrics.inputTokens += usage.inputTokens;
@@ -277,6 +282,7 @@ export function createWebSocketSession(deps) {
     const sessionId = getSessionId();
     awaitingAck = true;
     replayIsHistory = subscriptionCursor === 0;
+    replayBaseUsageSeq = lastUsageSeq;
     // 已有样本（内存缓存恢复 / 断线重连）时重放不再进样本，避免重复
     replaySamplesExpected = sessionSamples.length === 0;
     // 个别服务端可能不回 ack：超时强制放行，避免实时事件被永久抑制
@@ -380,7 +386,12 @@ export function createWebSocketSession(deps) {
     // 事件必须属于当前会话；server_hello/ping/ack 等不带 session_id，直接放行
     if (message.session_id && message.session_id !== sessionId) return;
     // 归一化 durable 序号：非有限值视为无效，不更新任何游标
-    const seq = Number.isFinite(Number(message.seq)) ? Number(message.seq) : null;
+    // kcmTranscript 的 seq 取自 payload 批次版本号（同批多 step 共享），不作 durable 过滤；
+    // 其 durable 帧序号单独走 transcript 顶层 seq 映射来的 wsSeq，无 wsSeq 时只靠 stepId 去重。
+    const seq = !message.kcmTranscript && Number.isFinite(Number(message.seq)) ? Number(message.seq) : null;
+    const wsSeq = message.kcmTranscript
+      ? (typeof message.wsSeq === 'number' && Number.isFinite(message.wsSeq) ? message.wsSeq : null)
+      : (message.seq != null && message.seq !== '' && Number.isFinite(Number(message.seq)) ? Number(message.seq) : null);
 
     if (message.type === 'server_hello') {
       clearHelloWatchdog();
@@ -445,6 +456,7 @@ export function createWebSocketSession(deps) {
     if (message.type === 'ack' || message.type === 'resync_required') {
       clearAckWatchdog();
       awaitingAck = false;
+      replayBaseUsageSeq = null;
       if (protocolVersion >= 2 && message.type === 'ack' && message.code !== 0) {
         setConnectionHint(t('WebSocket 连接失败'));
         try { ws?.close(); } catch {}
@@ -468,9 +480,12 @@ export function createWebSocketSession(deps) {
     // 历史重放（订阅游标为 0）只进折线样本，面板计数已由快照/本地汇总恢复；
     // 断线补发（游标非 0）是页面加载后的新事件，汇总未含，照常计数。
     if (awaitingAck || message.kcmForceReplay) {
-      const replaySeq = Number(message.seq);
+      const replaySeq = message.kcmTranscript ? (wsSeq != null ? wsSeq : NaN) : Number(message.seq);
       const replayHistory = message.kcmReplayHistory === true || replayIsHistory;
-      const prevUsageSeq = lastUsageSeq;
+      // 断线补发基准固定在本轮订阅发起前的 usage 水位：同一 transcript.ops 帧拆出的多个 step
+      // 共享 wsSeq，不能拿前一个 step 刚推进的 lastUsageSeq 互相挤掉
+      if (replayBaseUsageSeq == null) replayBaseUsageSeq = lastUsageSeq;
+      const prevUsageSeq = replayBaseUsageSeq;
       const prevTurnSeq = lastTurnSeq;
       if (Number.isFinite(replaySeq)) {
         lastSeq = Math.max(lastSeq, replaySeq);
@@ -494,6 +509,8 @@ export function createWebSocketSession(deps) {
           && !hasCompletedStep(stepEventKey(replayPayload, replayAgent))) {
           handleStepCompleted(replayPayload, replayAgent);
         }
+      } else if (message.type === 'turn.step.timing') {
+        updateStepSampleTiming(replayPayload, eventAgentId(message, replayPayload));
       } else if (message.type === 'turn.ended' || message.type === 'turn.completed') {
         const replayTurnAgent = eventAgentId(message, replayPayload);
         const turnKey = replayPayload.turnId ? `${replayTurnAgent}:${replayPayload.turnId}` : '';
@@ -518,6 +535,11 @@ export function createWebSocketSession(deps) {
         lastSeq = seq;
       }
     }
+    // kcmTranscript 同帧可能含多个转换事件共享同一 wsSeq：推进水位但绝不提前 return 丢掉同批后续事件
+    if (message.kcmTranscript && wsSeq != null && message.volatile !== true) {
+      lastSeq = Math.max(lastSeq, wsSeq);
+      subscriptionCursor = Math.max(subscriptionCursor, lastSeq);
+    }
     const payload = message.payload || {};
 
     switch (message.type) {
@@ -535,10 +557,14 @@ export function createWebSocketSession(deps) {
         if (seq == null || seq > lastUsageSeq) {
           handleStepCompleted(payload, eventAgentId(message, payload));
           if (seq != null) lastUsageSeq = seq;
+          if (wsSeq != null) lastUsageSeq = Math.max(lastUsageSeq, wsSeq);
         }
         // step 之间的间隙通常在执行工具或等待模型，主代理统一显示「思考中」；
         // 子代理的 step 单独显示「子代理」
         setAgentWorkStatus(isSubagentEvent(message, payload) ? 'subagent' : 'thinking');
+        break;
+      case 'turn.step.timing':
+        if (updateStepSampleTiming(payload, eventAgentId(message, payload))) renderAll();
         break;
       case 'thinking.delta':
         // 主代理的推理流；子代理的 delta 不改变「子代理」显示
@@ -591,6 +617,7 @@ export function createWebSocketSession(deps) {
           recordTurnDuration(duration);
         }
         if (turnSequence != null) lastTurnSeq = Math.max(lastTurnSeq, turnSequence);
+        if (message.kcmTranscript && wsSeq != null) lastTurnSeq = Math.max(lastTurnSeq, wsSeq);
         if (!alreadyRecorded) {
           rememberEvent(completedTurnIds, turnKey);
           clearToolStatus();
@@ -673,6 +700,7 @@ export function createWebSocketSession(deps) {
       lastUsageSeq = -1;
       lastTurnSeq = -1;
       subscriptionCursor = 0;
+      replayBaseUsageSeq = null;
       completedStepIds.clear();
       completedTurnIds.clear();
       clearProtocol3Probe();

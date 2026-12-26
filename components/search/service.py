@@ -85,7 +85,11 @@ class SearchHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
-        authenticated = secrets.compare_digest(self.headers.get("X-Search-Token", ""), self.server.token)
+        try:
+            token_bytes = self.headers.get("X-Search-Token", "").encode("latin-1")
+        except UnicodeEncodeError:
+            token_bytes = b""
+        authenticated = secrets.compare_digest(token_bytes, self.server.token.encode("utf-8"))
         self._log_request(parsed.path, authenticated)
         if not authenticated:
             self._send({"error": "unauthorized"}, 401)
@@ -109,12 +113,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 db.close()
             return
         if parsed.path == "/reindex":
-            with self.server.index_lock:
-                db = probe.open_db(self.server.index_path)
-                try:
-                    result = probe.index_files(db, self.server.sessions_root, None)
-                finally:
-                    db.close()
+            result = run_index(self.server)
             self._send({"ok": True, "result": result})
             return
         if parsed.path == "/search":
@@ -176,6 +175,39 @@ class SearchHandler(BaseHTTPRequestHandler):
         self._send({"error": "not_found"}, 404)
 
 
+def run_index(server):
+    with server.reindex_cond:
+        if server.reindex_in_progress:
+            while server.reindex_in_progress:
+                server.reindex_cond.wait()
+            if server.reindex_last_error is not None:
+                raise RuntimeError(server.reindex_last_error)
+            return server.reindex_last_result
+        server.reindex_in_progress = True
+        server.reindex_last_error = None
+    try:
+        with server.index_lock:
+            db = probe.open_db(server.index_path)
+            try:
+                result = probe.index_files(db, server.sessions_root, None)
+            finally:
+                db.close()
+    except Exception as error:
+        with server.reindex_cond:
+            server.reindex_last_result = None
+            server.reindex_last_error = str(error) or error.__class__.__name__
+        raise
+    else:
+        with server.reindex_cond:
+            server.reindex_last_result = result
+            server.reindex_last_error = None
+        return result
+    finally:
+        with server.reindex_cond:
+            server.reindex_in_progress = False
+            server.reindex_cond.notify_all()
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser()
@@ -197,6 +229,10 @@ def main():
     server.sessions_root = args.sessions
     server.last_request = time.time()
     server.index_lock = threading.Lock()
+    server.reindex_cond = threading.Condition()
+    server.reindex_in_progress = False
+    server.reindex_last_result = None
+    server.reindex_last_error = None
     secure_json_write(args.state, {
         "origin": f"http://127.0.0.1:{server.server_port}",
         "token": token,
@@ -205,13 +241,8 @@ def main():
 
     def warmup():
         try:
-            with server.index_lock:
-                db = probe.open_db(args.index)
-                try:
-                    probe.index_files(db, args.sessions, None)
-                finally:
-                    db.close()
-        except (OSError, sqlite3.Error):
+            run_index(server)
+        except Exception:
             return
 
     threading.Thread(target=warmup, daemon=True).start()

@@ -54,6 +54,7 @@ function errorMessage(error: unknown): string {
 export class PreviewDock {
   readonly element: HTMLElement;
   private popover: HTMLElement | null = null;
+  private popoverListenerTimer: ReturnType<typeof setTimeout> | null = null;
   private templateBtn: HTMLButtonElement | null;
   private scopeAttr = SCOPE_ATTR;
   private state: DockState;
@@ -309,7 +310,14 @@ export class PreviewDock {
     this.element.appendChild(pop);
     this.popover = pop;
 
-    setTimeout(() => {
+    this.scheduleOutsideListener(pop);
+  }
+
+  private scheduleOutsideListener(pop: HTMLElement) {
+    if (this.popoverListenerTimer !== null) clearTimeout(this.popoverListenerTimer);
+    this.popoverListenerTimer = setTimeout(() => {
+      this.popoverListenerTimer = null;
+      if (this.popover !== pop || !this.element.isConnected) return;
       document.addEventListener("mousedown", this.onOutside, { capture: true });
     }, 0);
   }
@@ -386,9 +394,7 @@ export class PreviewDock {
       }
     }
 
-    setTimeout(() => {
-      document.addEventListener("mousedown", this.onOutside, { capture: true });
-    }, 0);
+    this.scheduleOutsideListener(pop);
   }
 
   private async toggleHistoryPopover() {
@@ -441,9 +447,7 @@ export class PreviewDock {
     this.snapshots = await listSnapshots(this.state.filePath);
     if (this.popover === pop) this.renderPopoverList(list);
 
-    setTimeout(() => {
-      document.addEventListener("mousedown", this.onOutside, { capture: true });
-    }, 0);
+    this.scheduleOutsideListener(pop);
   }
 
   private async compareWithSnapshot(item: SnapshotMeta) {
@@ -505,6 +509,10 @@ export class PreviewDock {
   }
 
   closePopover() {
+    if (this.popoverListenerTimer !== null) {
+      clearTimeout(this.popoverListenerTimer);
+      this.popoverListenerTimer = null;
+    }
     this.popover?.remove();
     this.popover = null;
     document.removeEventListener("mousedown", this.onOutside, { capture: true });

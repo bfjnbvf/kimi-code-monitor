@@ -193,8 +193,17 @@ function makeSkillBundle(root, { skillVersion = LOCAL_SKILL_VERSION, adaptersSou
   return bundle;
 }
 
+const TEST_SEARCH_CONTROL_PORT = String(crypto.randomInt(20000, 45000));
+const TEST_SEARCH_SERVICE_PORT = String(crypto.randomInt(20000, 45000));
+
 function ctlEnv(home, source, registry, extraEnv = {}) {
-  const env = { ...process.env, KIMI_CODE_HOME: home, ...extraEnv };
+  const env = {
+    ...process.env,
+    ...extraEnv,
+    KIMI_CODE_HOME: home,
+    KCM_SEARCH_CONTROL_PORT: extraEnv.KCM_SEARCH_CONTROL_PORT || TEST_SEARCH_CONTROL_PORT,
+    KCM_SEARCH_SERVICE_PORT: extraEnv.KCM_SEARCH_SERVICE_PORT || TEST_SEARCH_SERVICE_PORT,
+  };
   delete env.KCM_COMPONENTS_SRC;
   delete env.KCM_NO_MIGRATE;
   if (source) env.KCM_COMPONENTS_SRC = source;
@@ -676,6 +685,7 @@ test('适配器优先级：开发覆盖 > 匹配 installed.json 版本的缓存�
     const cachedDir = path.join(home, 'kcm', 'demo', 'adapter');
     writeGenericAdapter(path.join(bundle, 'components', 'demo'), { version: '1.0.0', logFile });
     writeGenericAdapter(cachedDir, { version: '1.0.0', logFile });
+    runAdapter('demo', 'install', { dir: cachedDir, home });
     fs.mkdirSync(path.join(home, 'kcm'), { recursive: true });
     fs.writeFileSync(path.join(home, 'kcm', 'installed.json'), JSON.stringify({ schemaVersion: 2, components: { demo: { version: '1.0.0', status: 'disabled' } } }));
 
@@ -778,7 +788,7 @@ test('缓存适配器版本不匹配时不回退技能包；更新用新适配�
   }
 });
 
-test('首次安装缓存切换失败会卸载载荷并清理登记与适配器缓存', async () => {
+test('首次安装缓存切换失败会从快照恢复载荷并清理登记与新适配器缓存', async () => {
   const root = tempDir('kcm-install-rollback-');
   const savedEnv = {
     KIMI_CODE_HOME: process.env.KIMI_CODE_HOME,
@@ -793,12 +803,13 @@ test('首次安装缓存切换失败会卸载载荷并清理登记与适配器�
     fs.mkdirSync(pkg, { recursive: true });
     fs.writeFileSync(path.join(pkg, 'component.json'), JSON.stringify({ id: 'demo', version: '1.0.0', adapter: { runtime: 'node', entry: 'adapter.mjs' } }));
     fs.writeFileSync(path.join(pkg, 'adapter.mjs'), `
-      import fs from 'node:fs';
+      import fs from 'node:fs';import path from 'node:path';
       const marker=${JSON.stringify(marker)};
       const action=process.argv[2];
-      if(action==='install'){fs.mkdirSync(requireDirname(marker),{recursive:true});fs.writeFileSync(marker,'yes');}
-      if(action==='uninstall')fs.rmSync(marker,{force:true});
-      function requireDirname(file){return file.split(/[\\/]/).slice(0,-1).join('/');}
+      const snap=process.argv.includes('--snapshot')?process.argv[process.argv.indexOf('--snapshot')+1]:'';
+      if(action==='install'){fs.mkdirSync(path.dirname(marker),{recursive:true});fs.writeFileSync(marker,'yes');}
+      if(action==='snapshot'){fs.mkdirSync(snap,{recursive:true});fs.writeFileSync(path.join(snap,'existed'),String(fs.existsSync(marker)));}
+      if(action==='restore'){if(fs.readFileSync(path.join(snap,'existed'),'utf8')==='true')fs.writeFileSync(marker,'yes');else fs.rmSync(marker,{force:true});}
       console.log(JSON.stringify({ok:true,installed:fs.existsSync(marker),enabled:fs.existsSync(marker),status:fs.existsSync(marker)?'enabled':'not-installed',version:'1.0.0'}));
     `);
     const zip = path.join(root, 'build', 'demo.zip');
@@ -1045,6 +1056,71 @@ test('update --all 更新技能后重新执行新技能脚本，再更新其余�
       skill: { version: nextVersion, status: 'enabled' },
       demo: { version: '1.1.0', status: 'enabled' },
     });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('update --all 重进新技能子进程部分失败时原样转发子进程结果，父进程不重复跑剩余组件', () => {
+  const root = tempDir('kcm-skill-reexec-fail-');
+  try {
+    const home = path.join(root, 'home');
+    const bundle = makeSkillBundle(root, { skillVersion: LOCAL_SKILL_VERSION });
+    const ctl = path.join(bundle, 'scripts', 'kcmctl.mjs');
+    const logFile = path.join(root, 'adapter-calls.log');
+    writeGenericAdapter(path.join(home, 'kcm', 'demo', 'adapter'), { version: '1.0.0', logFile });
+    writeGenericAdapter(path.join(home, 'kcm', 'bad', 'adapter'), { version: '1.0.0', logFile });
+    fs.mkdirSync(path.join(home, 'kcm'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'kcm', 'installed.json'), JSON.stringify({
+      schemaVersion: 2,
+      components: {
+        skill: { version: LOCAL_SKILL_VERSION, status: 'enabled' },
+        demo: { version: '1.0.0', status: 'enabled' },
+        bad: { version: '1.0.0', status: 'enabled' },
+      },
+    }));
+
+    const nextVersion = '99.2';
+    const nextStage = path.join(root, 'next-stage', 'kimi-code-monitor');
+    fs.cpSync(bundle, nextStage, { recursive: true });
+    fs.writeFileSync(path.join(nextStage, 'MAINTENANCE.md'), `skill-version: ${nextVersion}\n`);
+    fs.writeFileSync(path.join(nextStage, 'component.json'), JSON.stringify({ ...SKILL_MANIFEST, version: nextVersion }));
+    const nextCtl = path.join(nextStage, 'scripts', 'kcmctl.mjs');
+    fs.writeFileSync(nextCtl, fs.readFileSync(nextCtl, 'utf8').replace(
+      'console.log(JSON.stringify({ ok: false, results, failed }, null, 2));',
+      'console.log(JSON.stringify({ ok: false, engine: "updated-skill-child", results, failed }, null, 2));',
+    ));
+    const skillZip = path.join(root, 'build', 'skill.zip');
+    zipDirectory(path.join(root, 'next-stage'), skillZip);
+    const demoZip = path.join(root, 'build', 'demo.zip');
+    zipDirectory(writeGenericAdapter(path.join(root, 'pkg-demo', 'demo'), { version: '1.1.0' }), demoZip);
+    const badZip = path.join(root, 'build', 'bad.zip');
+    zipDirectory(writeGenericAdapter(path.join(root, 'pkg-bad', 'bad'), {
+      id: 'bad', version: '1.1.0', failActions: ['install'], logFile,
+    }), badZip);
+    const registry = writeRegistry(root, [
+      { id: 'skill', version: nextVersion, zip: skillZip },
+      { id: 'demo', version: '1.1.0', zip: demoZip },
+      { id: 'bad', version: '1.1.0', zip: badZip },
+    ]);
+
+    const run = spawnSync(process.execPath, [ctl, 'update', '--all', '--json'], {
+      env: { ...ctlEnv(home, '', registry), HOME: home, USERPROFILE: home },
+      encoding: 'utf8',
+    });
+    assert.equal(run.status, 1, run.stderr);
+    assert.equal(run.stderr, '', '子进程已输出结构化 JSON 时父进程不应再追加 stderr FAIL');
+    const output = JSON.parse(run.stdout);
+    assert.equal(output.engine, 'updated-skill-child', '应原样转发 reexec 子进程的 JSON 输出');
+    assert.deepEqual(output.failed.map((f) => f.id), ['bad'], 'skill 已成功更新不应同时出现在 failed');
+    assert.deepEqual(output.results.map((r) => r.id), ['demo']);
+    const calls = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const badInstalls = calls.filter((c) => c.version === '1.1.0' && c.action === 'install');
+    assert.equal(badInstalls.length, 1, 'bad 组件只能由子进程尝试安装一次，父进程不得用旧脚本重复安装');
+    const installed = readInstalled(home).components;
+    assert.equal(installed.skill.version, nextVersion);
+    assert.equal(installed.demo.version, '1.1.0');
+    assert.equal(installed.bad.version, '1.0.0');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

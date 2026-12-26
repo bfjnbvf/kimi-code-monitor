@@ -150,7 +150,10 @@ function listen(server) {
 }
 
 function closeServer(server) {
-  return new Promise((resolve) => server.close(() => resolve()));
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections?.();
+  });
 }
 
 test('注册表 changelog 只保留最新 10 个版本，完整历史仍留在组件 CHANGELOG.md', () => {

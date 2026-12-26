@@ -1,5 +1,7 @@
 import * as XLSX from "xlsx";
 import { t } from "../i18n";
+import { DocumentSizeError } from "../document-size-error";
+import { checkZipArchiveLimits } from "../zip-preflight";
 import type { Renderer } from "../types";
 
 const BATCH_ROWS = 200;
@@ -100,6 +102,16 @@ function buildSheetView(ws: XLSX.WorkSheet): SheetView {
 }
 
 export const renderExcel: Renderer = async ({ bytes, host }) => {
+  if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] < 9 && bytes[3] < 9) {
+    const zipCheck = checkZipArchiveLimits(bytes, {
+      maxXmlBytes: 32 * 1024 * 1024,
+      maxTotalBytes: 128 * 1024 * 1024,
+    });
+    if (!zipCheck.ok) {
+      if (zipCheck.code === "limit") throw new DocumentSizeError(zipCheck.totalUncompressedBytes ?? bytes.byteLength, false, true);
+      throw new Error(t("archiveInvalid"));
+    }
+  }
   const wb = XLSX.read(bytes, { type: "array", cellDates: true });
   if (wb.SheetNames.length === 0) throw new Error(t("excelNoSheets"));
 

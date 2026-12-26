@@ -35,21 +35,26 @@ bash <技能目录>/scripts/run.sh kcmctl.mjs uninstall <插件ID>
 bash <技能目录>/scripts/run.sh kcmctl.mjs decline <插件ID>
 ```
 
-Windows 使用 `<技能目录>\scripts\run.cmd`。加 `--json` 供程序读取，加 `--app` 指定客户端位置。`install` 成功后插件直接启用；需要关闭时运行 `disable`。`pet` 要求 `panel` 已安装，安装前先满足依赖。用户拒绝安装某个未安装插件时运行 `decline`，将该插件状态记为 `declined`，后续不再重复询问当前版本。
+Windows 使用 `<技能目录>\scripts\run.cmd`。`kcmctl.mjs` 支持 `--json` 供程序读取（`status`/`list` 加 `--json` 才输出 JSON，生命周期动作本身即输出 JSON），`doctor.mjs`、`client-providers.mjs`、`refresh-stats.mjs` 输出文本报告（`client-providers` 仅错误信息走 stderr）。`kcmctl.mjs`、`doctor.mjs`、`refresh-stats.mjs` 加 `--app` 指定客户端位置；`client-providers.mjs` 不支持 `--app`，改用 `--port <端口>` 指定端口或用 `KIMI_CODE_HOME` 指定客户端数据目录。`install` 成功后插件直接启用；需要关闭时运行 `disable`。`pet` 要求 `panel` 已安装，安装前先满足依赖。用户拒绝安装某个未安装插件时运行 `decline`，将该插件状态记为 `declined`，后续不再重复询问当前版本。
+
+返回约定：`kcmctl.mjs` 成功时退出码为 0，stdout 输出 JSON（含 `ok: true`，生命周期动作返回 `{ "ok": true, "id": ..., "enabled": ..., "uninstalled": ... }`，`status --json` 返回 `components` 状态表）；一般失败时 stdout 无结果 JSON，错误原因以 `FAIL  <原因>` 写入 stderr 且退出码非 0。`repair --all` 与 `update --all` 都做了单项失败隔离：部分失败时退出码为 1，stdout 仍输出 `{ "ok": false, "results": [...], "failed": [...] }`（`results` 为已成功项，`failed` 为 `{ id, error }` 列表）。
 
 ## 操作规则
 
 - 未安装插件只展示，不自动下载或安装；只在用户明确要求或同意后执行 `install`。拒绝安装时执行 `decline <插件ID>`，状态显示为“已拒绝”。
 - 关闭组件时保留程序和用户数据；普通组件卸载移除程序、注入、服务和登记，**用户数据默认保留**。
-- **明确例外（宠物素材删除）**：宠物代码随面板，不单独拆除。关闭宠物保留素材；`kcmctl uninstall pet` 会先关闭宠物功能，再删除 `$KIMI_CODE_HOME/kcm/pets/` 中的已下载素材与配置以及客户端 `desktop-dist/kcm/pet/` 运行副本，面板中的宠物代码保留。这是用户数据默认保留规则的明确例外，执行前必须明确告知用户素材将被删除。
-- **面板联动清理**：`kcmctl uninstall panel` 会先对宠物执行同等的关闭与素材/运行副本清理，再卸载面板，并移除两者的登记。
+- **明确例外（宠物素材删除）**：宠物代码随面板，不单独拆除。关闭宠物保留素材；`kcmctl uninstall pet` 会先关闭宠物功能，再删除 `$KIMI_CODE_HOME/kcm/pets/` 中的已下载素材与配置，并清除 `desktop-dist/kcm/pet/` 运行素材、写入关闭配置，面板中的宠物代码保留。这是用户数据默认保留规则的明确例外，执行前必须明确告知用户素材将被删除。
+- **面板联动清理**：`kcmctl uninstall panel` 会先对宠物拍快照与备份，再对宠物执行同等的关闭与素材/运行副本清理，随后卸载面板，全部成功后才移除两者的登记与缓存；若面板卸载或写账本失败，会回滚恢复宠物素材库、宠物运行副本、宠物适配器缓存与原账本记录。
 - 直接运行补丁包 `install.sh --uninstall` / `install.cmd --uninstall` 只还原 `desktop-dist/index.html` 并删除 `desktop-dist/kcm/`（含运行副本），保留 `$KIMI_CODE_HOME/kcm/pets/` 长期素材库。
 
 ## 客户端升级后的恢复
 
-客户端大版本更新可能删除注入文件，但不会删除 `installed.json` 和组件用户数据。运行 `kcmctl.mjs repair --all` 按依赖顺序（panel 优先）恢复所有登记组件，或按组件执行 `repair <组件ID>`：
+客户端大版本更新可能删除注入文件，但不会删除 `installed.json` 和组件用户数据。运行 `kcmctl.mjs repair --all` 按依赖顺序（panel 优先）恢复已登记且未拒绝的插件组件（不含 `skill` 与 `declined`），或按组件执行 `repair <组件ID>`：
 
+- 优先使用与登记版本匹配的本地缓存适配器与载荷；缓存缺失（如旧版迁移组件）时按注册表下载最新组件恢复（此兜底分支可能同时升级版本）；
 - 已开启：恢复安装并保持开启；
-- 已关闭：恢复程序但保持关闭；
+- 已关闭：恢复程序但保持关闭（`repair` 会先快照，失败时回滚）；
+- `repair --all` 对单组件失败隔离，部分失败时退出码非 0 但 stdout 输出逐项 JSON 结果；
 - 未登记（`registered: false`，status 显示 not-installed）或已拒绝（declined）：不自动安装；
-- status 中登记过但 `actual.status` 为 `wiped` 的组件（程序文件缺失或登记开启实际关闭）属于不一致状态，必须修复——这不代表用户没装过。
+- status 中登记过但 `actual.status` 为 `wiped` 的组件（程序文件缺失或登记开启实际关闭）属于不一致状态，必须修复——这不代表用户没装过；
+- `status` 中本地完全无缓存适配器文件的已登记组件（如刚执行 `migrate` 的健康迁移组件）返回 `ok: true`、`cacheMissing: true`、`actual.status: 'unverified'`，表示未做适配器深检而非异常；`doctor` 对此显示 INFO，不报组件 FAIL（已有缓存但版本与登记不匹配时仍按 `ok: false` 报异常）。

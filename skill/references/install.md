@@ -17,11 +17,21 @@ bash <技能目录>/scripts/run.sh kcmctl.mjs migrate
 
 ## 安装 / 重装面板
 
+> 开发提示：正常技能目录安装在用户目录下；若 `update skill` 或 `install skill` 报「目标技能目录位于 git 工作区内」，说明目标路径在源码仓库里，默认拒绝覆盖以防误毁开发目录。确认要覆盖该测试安装目标时，可设置环境变量 `KCM_ALLOW_DEV_SKILL_REPLACE=1` 重试。
+
+未登记的首装（`installed.json` 中没有 `panel` 记录）使用 `install`：
+
 ```bash
 bash <技能目录>/scripts/run.sh kcmctl.mjs install panel --app "<客户端目录>"
 ```
 
-执行器读取 `releases/registry.json`，校验 ZIP 的 SHA-256 与包内 `component.json`，安装完成后更新 `installed.json`。重装保留用户数据和页面里的布局、统计偏好。
+已登记面板的重装、缓存标签过期或客户端升级后恢复使用 `repair`（多组件一并恢复用 `repair --all`）：
+
+```bash
+bash <技能目录>/scripts/run.sh kcmctl.mjs repair panel --app "<客户端目录>"
+```
+
+执行器读取 `releases/registry.json`，校验 ZIP 的 SHA-256 与包内 `component.json`，完成后更新 `installed.json`。重装与修复均保留用户数据、页面里的布局与统计偏好，以及登记的开关状态。
 
 ## 安装后验证
 
@@ -32,8 +42,8 @@ bash <技能目录>/scripts/run.sh doctor.mjs
 ```
 
 自检覆盖客户端在场、面板文件完整、注入标签与缓存参数一致、数据文件合法、本地服务在线、面板版本有效。全部通过后提醒用户重载客户端（macOS `Cmd+R`，Windows `Ctrl+R`）。
-2. 若自检失败或面板未出现：客户端未运行则请用户打开客户端；面板文件缺失或标签过期则重跑安装；其他异常转问题诊断流程处理。
-3. 面板出现后先用一两句话介绍额度条、token 消耗和布局编辑，用户追问时再展开。同时说明客户端大版本更新后面板可能消失，重新安装即可恢复，已有数据不受影响。
+2. 若自检失败或面板未出现：客户端未运行则请用户打开客户端；已登记面板文件缺失或标签过期则运行 `bash <技能目录>/scripts/run.sh kcmctl.mjs repair panel`（未登记时重跑 `install panel`）；其他异常转问题诊断流程处理。
+3. 面板出现后先用一两句话介绍额度条、token 消耗和布局编辑，用户追问时再展开。同时说明客户端大版本更新后面板可能消失，修复或重新安装即可恢复，已有数据不受影响。
 
 ## 安装后的外部账户探测
 

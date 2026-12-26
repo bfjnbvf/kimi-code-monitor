@@ -9,7 +9,7 @@ description: 管理 Kimi Code Monitor 的用量监控面板、桌面宠物、文
 
 ## 执行约定
 
-脚本统一通过 run 壳运行：macOS / Linux 为 `bash <技能目录>/scripts/run.sh <脚本名>`，Windows 为 `<技能目录>\scripts\run.cmd <脚本名>`。客户端在非默认位置时加 `--app <客户端目录>`，需要程序读取结果时加 `--json`。
+脚本统一通过 run 壳运行：macOS / Linux 为 `bash <技能目录>/scripts/run.sh <脚本名>`，Windows 为 `<技能目录>\scripts\run.cmd <脚本名>`。客户端在非默认位置时加 `--app <客户端目录>`（`client-providers.mjs` 不支持 `--app`，改用 `--port <端口>` 或 `KIMI_CODE_HOME` 环境变量指定数据目录）；`kcmctl.mjs`、`check-update.mjs` 与 `pet-manager.mjs` 支持 `--json` 供程序读取结果，`doctor.mjs`、`client-providers.mjs`、`refresh-stats.mjs` 输出文本报告（`client-providers` 仅错误信息走 stderr）。
 
 组件期望版本与开关记录在 `$KIMI_CODE_HOME/kcm/installed.json`；实际状态用 `kcmctl.mjs status` 或 `doctor.mjs` 检查，不一致时用 `repair`。开启表示程序已安装且功能启用；关闭保留程序和数据；卸载移除程序、注入、后台进程和登记，普通插件默认保留用户数据。执行失败时停止当前操作并原样反馈错误信息，不绕过安全检查或更换下载来源。
 
@@ -24,9 +24,9 @@ description: 管理 Kimi Code Monitor 的用量监控面板、桌面宠物、文
 ### 安装 / 重装 Kimi Code Monitor 面板
 
 - **步骤**：
-  1. 确认本机有 Kimi Code 客户端（若你运行在客户端外，先说明将为这台电脑上的客户端安装）；向用户说明客户端大版本更新可能清除面板注入文件，历史统计、界面偏好和宠物素材不会丢失，重装即可恢复，并征得安装同意。环境预检与安装细节见 `references/install.md`。
-  2. 运行 `kcmctl.mjs install panel --app <客户端目录>`；旧版技能首次切换到组件管理时，先按 `references/install.md` 的迁移步骤运行 `kcmctl.mjs migrate`。
-  3. 运行 `doctor.mjs` 验证安装结果（检查项与异常处置见 `references/install.md`），提醒用户重载客户端（macOS `Cmd+R`，Windows `Ctrl+R`）。
+  1. 确认本机有 Kimi Code 客户端（若你运行在客户端外，先说明将为这台电脑上的客户端安装）；向用户说明客户端大版本更新可能清除面板注入文件，历史统计、界面偏好和宠物素材不会丢失，重装或修复即可恢复，并征得安装同意。环境预检与安装细节见 `references/install.md`。
+  2. 区分首装与已登记恢复：未登记（`installed.json` 中无 `panel` 记录）时运行 `kcmctl.mjs install panel --app <客户端目录>`；已登记面板的重装、缓存标签过期或客户端升级后恢复运行 `kcmctl.mjs repair panel`（多个已登记组件需一并恢复时用 `kcmctl.mjs repair --all`）。旧版技能首次切换到组件管理时，先按 `references/install.md` 的迁移步骤运行 `kcmctl.mjs migrate`。
+  3. 运行 `doctor.mjs` 验证安装或修复结果（检查项与异常处置见 `references/install.md`），提醒用户重载客户端（macOS `Cmd+R`，Windows `Ctrl+R`）。
   4. 引导用户查看面板：确认面板出现后，先用一两句话说明额度条、token 消耗和布局编辑等常用操作，用户追问时再展开；显示与使用细节见 `references/install.md`。
   5. 运行一次 `client-providers.mjs` 探测客户端已配置的供应商，并按 `references/install.md` 的三类结果向用户说明；用户没有配置外部供应商时可简短带过。
 
@@ -62,12 +62,13 @@ description: 管理 Kimi Code Monitor 的用量监控面板、桌面宠物、文
 
 - **步骤**：
   1. 运行 `doctor.mjs` 检查面板状态（恢复检查与处理见 `references/repair.md`），并运行 `kcmctl.mjs status` 查看已安装插件及期望开关。若技能也需要更新，先按「检查更新并升级面板」更新技能并重新读取新文档，再继续修复。
-  2. 运行 `kcmctl.mjs repair --all`：按依赖顺序（panel 优先）恢复 `installed.json` 中登记的所有组件；修复范围与恢复规则见 `references/repair.md`。
+  2. 运行 `kcmctl.mjs repair --all`：按依赖顺序（panel 优先）恢复 `installed.json` 中已登记且未拒绝的插件组件（不含 `skill` 与 `declined`）；修复范围与恢复规则见 `references/repair.md`。
   3. 修复范围的判读以登记状态为准：`status` 中登记过（`registered: true`）但 `actual.status` 为 `wiped` 的组件表示装过、程序被客户端更新清除或注入缺失，必须修复；`not-installed`（未登记）或 `declined`（用户拒绝过）的组件不自动安装。原先开启的继续开启，原先关闭的保持关闭。
-  4. 再次运行 `doctor.mjs` 和 `kcmctl.mjs status` 确认状态；若修复后面板或插件版本高于修复前，向用户说明本次实际更新内容（见 `references/repair.md` 的版本升级说明）。最后提醒用户重载客户端，并向用户说明客户端升级清除了注入文件，已有数据和素材仍然保留。
+  4. `repair --all` 对单组件失败做隔离，其余组件继续执行；部分失败时退出码非 0，但 stdout 仍输出含逐项结果与 `failed` 的 JSON，据此汇报失败组件并处理。
+  5. 再次运行 `doctor.mjs` 和 `kcmctl.mjs status` 确认状态；仅在缓存缺失的兜底下载分支可能导致修复后面板或插件版本高于修复前，此时向用户说明本次实际更新内容（见 `references/repair.md` 的版本升级说明）。最后提醒用户重载客户端，并向用户说明客户端升级清除了注入文件，已有数据和素材仍然保留。
 - **注意**：
   - 涉及技能、面板和插件时，沿用更新流程的顺序：先技能、再面板、最后插件。
-  - 修复顺带完成版本升级时，无需再次征求用户同意；原插件开关状态保持不变。
+  - 缺缓存兜底分支顺带完成版本升级时，无需再次征求用户同意；原插件开关状态保持不变。
 
 ## 三、插件管理
 
@@ -84,7 +85,7 @@ description: 管理 Kimi Code Monitor 的用量监控面板、桌面宠物、文
   - `pet` 依赖 `panel`：面板尚未安装时，先说明依赖并询问是否先安装面板；`preview` 与 `search` 不依赖面板。
   - 只操作用户明确指定的插件；安装后直接启用，需要关闭时再执行 `disable`。用户拒绝安装某个未安装插件时，运行 `kcmctl.mjs decline <插件ID>` 记录到本地，避免后续更新重复询问。
   - 关闭插件保留程序和用户数据；卸载前向用户说明清理范围，普通插件默认保留用户数据，特殊清理规则见 `references/components.md`。
-  - 更新前先说明版本变化并征得用户同意；`update --all` 只处理已安装且可更新的组件。
+  - 更新前先说明版本变化并征得用户同意；`update --all` 只处理已安装且可更新的组件（部分失败时退出码为 1，stdout 输出 `{ "ok": false, "results": [...], "failed": [...] }`）；单个 `update <组件ID>` 在本地版本高于远端时不降级、不改动账本。
 
 ## 四、问题诊断
 

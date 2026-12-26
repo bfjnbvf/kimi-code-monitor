@@ -315,15 +315,17 @@ test('installer accepts stable Kimi 2.2+ and preserves unrelated config on resto
   assert.throws(() => restore(next.text.replace('new command', 'user command'), next), /changed/);
 });
 
-test('real entry emits one colored line and rejects invalid stdin', () => {
+test('real entry emits one colored line and degrades non-JSON stdin to a HUD line', () => {
   const result = spawnSync(node, ['dist/hud.cjs', '--no-quota', '--color', 'always'], { input: JSON.stringify(payload), encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /\x1b\[1;38;2;/);
   assert.equal(result.stdout.trim().split('\n').length, 1);
-  const malformed = spawnSync(node, ['dist/hud.cjs'], { input: 'bad json', encoding: 'utf8' });
-  assert.equal(malformed.status, 1);
-  assert.equal(malformed.stdout, '');
-  assert.equal(malformed.stderr, '');
+  for (const input of ['bad json', '', 'null', '123']) {
+    const malformed = spawnSync(node, ['dist/hud.cjs', '--no-quota', '--plain'], { input, encoding: 'utf8' });
+    assert.equal(malformed.status, 0, malformed.stderr);
+    assert.ok(malformed.stdout.trim().length > 0);
+    assert.equal(malformed.stdout.trim().split('\n').length, 1);
+  }
 });
 
 test('Kimi shell command works from paths with spaces and Chinese', async () => {

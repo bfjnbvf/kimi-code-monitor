@@ -18,6 +18,7 @@ import { appRootCandidates, distDirOf } from '../../src/client-app.mjs';
 
 const BACKUP_SUFFIX = '.bak-kcm';
 const LOADER_SRC = '/kcm/loader.js';
+const DEFAULT_STATUS_TIMEOUT_MS = 60_000;
 const EXCLUDED_FROM_HASH = new Set(['usage-daily.js', 'usage-daily-version.js', 'wallet.js', 'fetch-wallet.mjs']);
 
 /* ---------- 平台差异 ---------- */
@@ -94,6 +95,14 @@ function httpRequest(port, urlPath, { headers = {}, timeoutMs = 2000 } = {}) {
 
 function parseJson(text) {
   try { return JSON.parse(text); } catch { return null; }
+}
+
+function statusTimeoutMs(env = process.env) {
+  const explicit = Number(env.KCM_DOCTOR_STATUS_TIMEOUT_MS);
+  if (Number.isFinite(explicit) && explicit > 0) return Math.floor(explicit);
+  const adapter = Number(env.KCM_ADAPTER_TIMEOUT_MS);
+  if (Number.isFinite(adapter) && adapter > 0) return Math.min(Math.floor(adapter), DEFAULT_STATUS_TIMEOUT_MS);
+  return DEFAULT_STATUS_TIMEOUT_MS;
 }
 
 function matchesServerId(body, expectedServerId) {
@@ -216,14 +225,40 @@ async function main() {
   ok(`客户端：${app}`);
   const dist = distDirOf(app);
   const vib = path.join(dist, 'kcm');
+  const home = process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code');
   console.log(`INFO  客户端版本：${readClientVersion(app)}`);
+
+  let componentEntries = null;
+  let componentStatusError = null;
+  const componentStatusTimeout = statusTimeoutMs();
+  try {
+    const output = execFileSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'kcmctl.mjs'), 'status', '--json', '--offline', '--app', app], {
+      encoding: 'utf8',
+      env: { ...process.env, KCM_NO_MIGRATE: '1' },
+      maxBuffer: 4 * 1024 * 1024,
+      timeout: componentStatusTimeout,
+      killSignal: 'SIGKILL',
+      windowsHide: true,
+    });
+    componentEntries = JSON.parse(output).components || {};
+  } catch (error) {
+    const timedOut = error?.code === 'ETIMEDOUT' || error?.signal === 'SIGKILL';
+    componentStatusError = timedOut
+      ? new Error(`kcmctl status 超时（上限 ${componentStatusTimeout}ms）或被终止：${error.message}`)
+      : error;
+  }
+  let installedPanelStatus = '';
+  try {
+    const ledger = JSON.parse(fs.readFileSync(path.join(home, 'kcm', 'installed.json'), 'utf8'));
+    installedPanelStatus = ledger?.components?.panel?.status || '';
+  } catch (error) { /* installed.json 不存在或不可读时按实际状态判断 */ }
+  const panelClosedExpected = installedPanelStatus === 'disabled'
+    || (!installedPanelStatus && componentEntries?.panel?.actual?.status === 'disabled');
 
   // 2. 补丁文件完整性
   if (!fs.existsSync(vib)) {
     bad(`补丁目录不存在（${vib}）——面板未安装，或客户端更新后补丁被清除`);
     console.log('建议：重跑安装流程（install.md）');
-    process.exitCode = 1;
-    return;
   }
   for (const f of ['loader.js', 'panel-app.js', 'content.css', 'rive/rive.js', 'rive/rive.wasm']) {
     if (fs.existsSync(vib) && fs.statSync(path.join(vib, f)).size > 0) ok(`文件存在：${f}`);
@@ -236,14 +271,17 @@ async function main() {
   const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
   const tag = html.match(/kcm\/loader\.js\?v=[a-f0-9]*/)?.[0] || '';
   if (!tag) {
-    bad('index.html 无 loader 注入标签——补丁未生效');
-    console.log('建议：重跑安装流程');
+    if (panelClosedExpected) ok('面板已关闭，index.html 无 loader 注入标签符合关闭预期');
+    else {
+      bad('index.html 无 loader 注入标签——补丁未生效');
+      console.log('建议：重跑安装流程');
+    }
   } else if (fs.existsSync(path.join(dist, `index.html${BACKUP_SUFFIX}`))) {
     ok(`注入标签存在（${tag}），原始备份在场`);
   } else {
     warnFn('注入标签存在，但原始备份缺失（卸载时只能删标签无法整体还原）');
   }
-  if (tag) {
+  if (tag && fs.existsSync(vib)) {
     const expect = payloadHash(vib);
     const actual = tag.split('v=')[1];
     if (expect === actual) ok(`缓存参数与载荷哈希一致（${actual}）`);
@@ -268,7 +306,6 @@ async function main() {
 
   // 5. kap 本地服务（发现 + 探测）
   let kapPort = '';
-  const home = process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code');
   const instancesDir = path.join(home, 'server', 'instances');
   let entries = [];
   try { entries = fs.readdirSync(instancesDir); } catch (error) { /* 目录不存在 */ }
@@ -297,24 +334,20 @@ async function main() {
     console.log('建议：确认 Kimi Code 客户端正在运行后重试');
   }
 
-  try {
-    const output = execFileSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'kcmctl.mjs'), 'status', '--json', '--offline', '--app', app], {
-      encoding: 'utf8',
-      env: { ...process.env, KCM_NO_MIGRATE: '1' },
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    const components = JSON.parse(output).components;
-    for (const [id, component] of Object.entries(components)) {
+  if (componentStatusError) {
+    bad(`组件状态检查失败：${componentStatusError.message}`);
+  } else {
+    for (const [id, component] of Object.entries(componentEntries || {})) {
       if (component.status === 'not-installed') {
         console.log(`INFO  组件 ${id}：未安装`);
       } else if (component.ok === false) {
         bad(`组件 ${id} 实际状态异常：${component.actual?.error || '需要修复'}`);
+      } else if (component.cacheMissing) {
+        console.log(`INFO  组件 ${id}：${component.local || '已安装'}（${component.enabled ? '开启' : '关闭'}；缺少匹配缓存适配器，未做适配器深检）`);
       } else if (component.local) {
         ok(`组件 ${id}：${component.local}（${component.enabled ? '开启' : '关闭'}）`);
       }
     }
-  } catch (error) {
-    bad(`组件状态检查失败：${error.message}`);
   }
 
   console.log('-----');

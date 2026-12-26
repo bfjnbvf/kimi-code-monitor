@@ -140,10 +140,13 @@ export function normalizeQuota(body) {
 
 export async function fetchQuota(home, fetchFn = fetch, options = {}) {
   // 注入 fetch 以离线测试。 / Inject fetch for offline tests.
+  const overallBudgetMs = Number.isFinite(options.overallBudgetMs) ? options.overallBudgetMs : 15_000;
+  const deadline = Date.now() + overallBudgetMs;
   let names = [];
   const instances = path.join(home, 'server', 'instances');
   try { names = fs.readdirSync(instances).filter(name => name.endsWith('.json')); } catch { /* CLI-only install */ }
   for (const name of names.slice(0, 8)) {
+    if (Date.now() >= deadline) break;
     try {
       const instance = JSON.parse(fs.readFileSync(path.join(instances, name), 'utf8'));
       const { port } = instance;
@@ -174,9 +177,10 @@ export async function fetchQuota(home, fetchFn = fetch, options = {}) {
   // 令牌只发授权的官方地址。 / Send tokens only to authorized official origins, without redirects.
   if (!['https://api.kimi.com/coding/v1', 'https://api.kimi.ai/coding/v1'].includes(base)) return { status: 'unsupported_endpoint', quota: null };
   try {
+    const remainingMs = Math.max(500, Math.min(8000, deadline - Date.now()));
     const response = await fetchFn(`${base}/usages`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(8000), redirect: 'error',
+      signal: AbortSignal.timeout(remainingMs), redirect: 'error',
     });
     if (response.status === 401 || response.status === 403) return { status: 'auth_required', quota: null };
     if (!response.ok) return { status: 'unavailable', quota: null };
@@ -185,7 +189,19 @@ export async function fetchQuota(home, fetchFn = fetch, options = {}) {
   } catch { return { status: 'offline', quota: null }; }
 }
 
-export async function refreshQuota(home) {
+function releaseOwnedLock(directory, token) {
+  if (!token) return;
+  const lockFile = path.join(directory, 'quota-refresh.lock');
+  try {
+    const raw = fs.readFileSync(lockFile, 'utf8');
+    let currentToken = raw;
+    try { currentToken = JSON.parse(raw)?.token; } catch { /* legacy plain-text lock */ }
+    if (currentToken === token) fs.unlinkSync(lockFile);
+  } catch { /* already released or replaced */ }
+}
+
+export async function refreshQuota(home, options = {}) {
+  const lockToken = typeof options === 'string' ? options : options?.lockToken || '';
   const directory = path.join(home, 'hud', 'kimi-code-monitor');
   const file = path.join(directory, 'quota.json');
   fs.mkdirSync(directory, { recursive: true });
@@ -205,15 +221,18 @@ export async function refreshQuota(home) {
     fs.renameSync(temp, file);
     return state;
   } finally {
-    try { fs.unlinkSync(path.join(directory, 'quota-refresh.lock')); } catch { /* manual refresh */ }
+    // 只释放与本次 token 匹配的锁：他人接管的新锁或手动调用时绝不误删。
+    releaseOwnedLock(directory, lockToken);
   }
 }
 
 export async function quotaMain() {
   const args = process.argv.slice(2);
   const at = args.indexOf('--home');
+  const tokenAt = args.indexOf('--lock-token');
   const home = at >= 0 ? args[at + 1] : process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code');
+  const lockToken = tokenAt >= 0 ? args[tokenAt + 1] || '' : '';
   process.env.KIMI_CODE_HOME = home;
-  try { console.log(JSON.stringify(await refreshQuota(home))); }
+  try { console.log(JSON.stringify(await refreshQuota(home, { lockToken }))); }
   catch { console.error('Quota cache could not be refreshed.'); process.exitCode = 1; }
 }

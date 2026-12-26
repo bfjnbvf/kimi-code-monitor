@@ -31,36 +31,31 @@ function options(app) {
 
 function runtimeDir(app) {
   const root = findClientApp({ app });
-  return root ? path.join(distDirOf(root), 'kcm', 'pet') : '';
+  if (root) return path.join(distDirOf(root), 'kcm', 'pet');
+  if (app && fs.existsSync(distDirOf(app))) return path.join(distDirOf(app), 'kcm', 'pet');
+  return '';
 }
 
 async function status(app) {
   const installed = fs.existsSync(home);
   if (!installed) return { ok: true, installed: false, enabled: false, status: 'not-installed', pets: 0, version: '' };
   const { config, pets } = await managePet('status', '', options(app));
-  return {
-    ok: true,
-    installed: true,
-    enabled: config.enabled,
-    status: config.enabled ? 'enabled' : 'disabled',
-    pets: pets.length,
-    version: manifest.version,
-  };
-}
-
-function markLibraryDisabled() {
-  const configFile = path.join(home, 'config.json');
-  let config = {};
-  try {
-    config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-  } catch {
-    config = {};
+  const base = { ok: true, installed: true, pets: pets.length, version: manifest.version };
+  if (!config.enabled) return { ...base, enabled: false, status: 'disabled' };
+  const runtime = runtimeDir(app);
+  let runtimeReady = false;
+  if (runtime) {
+    const active = pets.find((pet) => pet.id === config.activeId);
+    const ext = active?.assetExt === 'png' ? 'png' : 'webp';
+    try {
+      const configJs = fs.readFileSync(path.join(runtime, 'config.js'), 'utf8');
+      runtimeReady = /"enabled":\s*true/.test(configJs) && fs.existsSync(path.join(runtime, `active.${ext}`));
+    } catch {
+      runtimeReady = false;
+    }
   }
-  config.enabled = false;
-  config.revision = Math.max(Date.now(), Number(config.revision) || 0);
-  const temporary = `${configFile}.tmp-${process.pid}`;
-  fs.writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`);
-  fs.renameSync(temporary, configFile);
+  if (!runtimeReady) return { ...base, enabled: false, status: 'disabled', runtimeMissing: true };
+  return { ...base, enabled: true, status: 'enabled' };
 }
 
 function snapshot(app, directory) {
@@ -139,11 +134,27 @@ function restorePath(source, destination, existed) {
     return;
   }
   const staged = `${destination}.restore-${process.pid}`;
+  const oldPath = `${destination}.restore-old-${process.pid}`;
   fs.rmSync(staged, { recursive: true, force: true });
+  fs.rmSync(oldPath, { recursive: true, force: true });
   try {
     fs.cpSync(source, staged, { recursive: true });
-    fs.rmSync(destination, { recursive: true, force: true });
-    fs.renameSync(staged, destination);
+    if (fs.existsSync(destination)) fs.renameSync(destination, oldPath);
+    try {
+      fs.renameSync(staged, destination);
+    } catch (error) {
+      if (fs.existsSync(oldPath) && !fs.existsSync(destination)) {
+        try {
+          fs.renameSync(oldPath, destination);
+        } catch (restoreError) {
+          error.message += `（原目录仍保留在备份路径 ${oldPath}，未能自动改名恢复：${restoreError.message}）`;
+        }
+      } else if (fs.existsSync(oldPath)) {
+        error.message += `（原目录备份保留在 ${oldPath}）`;
+      }
+      throw error;
+    }
+    fs.rmSync(oldPath, { recursive: true, force: true });
   } finally {
     fs.rmSync(staged, { recursive: true, force: true });
   }
@@ -185,7 +196,7 @@ async function confirmDirectUninstall(args) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return;
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
   try {
-    const answer = await askQuestion(rl, '确认卸载宠物？将关闭宠物并永久删除已下载的宠物素材、配置和客户端运行副本 [y/N] ');
+    const answer = await askQuestion(rl, '确认卸载宠物？将关闭宠物并永久删除已下载的宠物素材、配置，并清除客户端运行素材 [y/N] ');
     if (!/^(?:y|yes)$/i.test(answer.trim())) throw new Error('已取消卸载，宠物素材未改动');
   } finally {
     rl.close();
@@ -219,10 +230,27 @@ async function main() {
     result = await status(app);
   } else if (action === 'uninstall') {
     await confirmDirectUninstall(args);
-    if (fs.existsSync(home)) markLibraryDisabled();
-    fs.rmSync(home, { recursive: true, force: true });
+    if (fs.existsSync(home)) {
+      const removing = path.join(
+        path.dirname(home),
+        `.pets-removing-${process.pid}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+      );
+      fs.renameSync(home, removing);
+      fs.rmSync(removing, { recursive: true, force: true });
+    }
     const runtime = runtimeDir(app);
-    if (runtime) fs.rmSync(runtime, { recursive: true, force: true });
+    if (runtime && fs.existsSync(path.dirname(runtime))) {
+      // 保留关闭态 config.js 让在线页面轮询后立即隐藏宠物，只清除运行素材
+      fs.mkdirSync(runtime, { recursive: true });
+      for (const name of fs.readdirSync(runtime)) {
+        if (name.startsWith('active.')) fs.rmSync(path.join(runtime, name), { force: true });
+      }
+      const publicConfig = { enabled: false, activeId: '', scale: 100, revision: Date.now(), assetExt: 'webp' };
+      const target = path.join(runtime, 'config.js');
+      const temp = path.join(runtime, `config.tmp-${process.pid}.js`);
+      fs.writeFileSync(temp, `window.__kcmPetConfig = ${JSON.stringify(publicConfig)};\n`);
+      fs.renameSync(temp, target);
+    }
     result = { ok: true, installed: false, enabled: false };
   } else if (action === 'snapshot') {
     snapshot(app, snapshotDir);

@@ -5,10 +5,10 @@ function parseRatioEntry(raw) {
   if (rawRatio == null || rawRatio === '') return null;
   const usedRatio = Number(rawRatio);
   if (!Number.isFinite(usedRatio) || usedRatio < 0) return null;
-  const resetAt = raw?.resetAt ?? raw?.reset_time;
+  const resetAt = raw?.resetAt ?? raw?.reset_time ?? raw?.resetTime;
   return {
     usedRatio,
-    resetAt: typeof resetAt === 'string' ? resetAt : null
+    resetAt: resetAt ?? null
   };
 }
 
@@ -40,6 +40,6 @@ export function weeklyQuota(usages) {
   if (percentage == null) return null;
   return {
     usedRatio: percentage / 100,
-    resetAt: typeof legacy?.resetTime === 'string' ? legacy.resetTime : null
+    resetAt: legacy?.resetTime ?? null
   };
 }

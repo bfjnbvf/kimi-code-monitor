@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { managePet, petHome, webpDimensions, pngDimensions } from '../components/pet/pet-manager.mjs';
 
 function mockGalleryFetch(routes) {
@@ -15,7 +16,8 @@ function mockGalleryFetch(routes) {
 }
 
 function makeAtlas(width = 1536, height = 1872) {
-  const bytes = Buffer.alloc(30);
+  const vp8lSize = 5;
+  const bytes = Buffer.alloc(12 + 8 + 10 + 8 + vp8lSize + 1);
   bytes.write('RIFF', 0);
   bytes.writeUInt32LE(bytes.length - 8, 4);
   bytes.write('WEBP', 8);
@@ -29,17 +31,49 @@ function makeAtlas(width = 1536, height = 1872) {
   bytes[27] = h & 255;
   bytes[28] = (h >> 8) & 255;
   bytes[29] = (h >> 16) & 255;
+  const chunk = 30;
+  bytes.write('VP8L', chunk);
+  bytes.writeUInt32LE(vp8lSize, chunk + 4);
+  const p = chunk + 8;
+  bytes[p] = 0x2f;
+  const bits = (w | (h << 14)) >>> 0;
+  bytes[p + 1] = bits & 255;
+  bytes[p + 2] = (bits >> 8) & 255;
+  bytes[p + 3] = (bits >> 16) & 255;
+  bytes[p + 4] = (bits >> 24) & 255;
   return bytes;
 }
 
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  out.write(type, 4, 'ascii');
+  data.copy(out, 8);
+  out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+  return out;
+}
+
 function makePngAtlas(width = 1536, height = 1872) {
-  const bytes = Buffer.alloc(24);
-  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
-  bytes.writeUInt32BE(13, 8);
-  bytes.write('IHDR', 12);
-  bytes.writeUInt32BE(width, 16);
-  bytes.writeUInt32BE(height, 20);
-  return bytes;
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(Buffer.alloc(height * (1 + width * 4)))),
+    pngChunk('IEND', Buffer.alloc(0))
+  ]);
 }
 
 function makeClient(root) {
@@ -136,6 +170,91 @@ test('PNG 宠物：网页安装并发布对应格式的运行素材', async () =
     assert.ok(fs.existsSync(path.join(runtime, 'active.png')));
     assert.ok(!fs.existsSync(path.join(runtime, 'active.webp')));
     assert.match(fs.readFileSync(path.join(runtime, 'config.js'), 'utf8'), /"assetExt":"png"/);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+function mockSlugGallery(records) {
+  return async (url) => {
+    const pathname = new URL(url).pathname;
+    for (const [slug, value] of Object.entries(records)) {
+      if (pathname.endsWith(`/pets/${slug}/pet.json`)) {
+        return new Response(JSON.stringify({ id: slug, display_name: value.name }), { status: 200 });
+      }
+      if (pathname.endsWith(`/pets/${slug}/spritesheet.webp`)) {
+        return new Response(value.atlas, { status: 200, headers: { 'content-type': 'image/webp' } });
+      }
+    }
+    return new Response('not found', { status: 404 });
+  };
+}
+
+test('宠物管理：按 slug 连装不同宠物互不覆盖，重装只更新对应那只，且不污染存量旧记录', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-pet-slug-'));
+  const home = petHome({ KIMI_CODE_HOME: path.join(work, 'home') });
+  const { app } = makeClient(work);
+  const gallery = {
+    'cat--alice': { name: 'Alice Cat', atlas: makeAtlas(1536, 1872) },
+    'dog--bob': { name: 'Bob Dog', atlas: makeAtlas(1536, 2080) }
+  };
+  const fetchOptions = { fetchFn: mockSlugGallery(gallery) };
+  try {
+    await managePet('install', 'cat--alice', { home, app, fetchOptions });
+    const second = await managePet('install', 'dog--bob', { home, app, fetchOptions });
+    assert.equal(second.pets.length, 2, '连装两个不同 slug 后库里应有 2 条记录');
+    const cat = second.pets.find((pet) => pet.name === 'Alice Cat');
+    const dog = second.pets.find((pet) => pet.name === 'Bob Dog');
+    assert.ok(cat && dog, '两只宠物的名字都应保留');
+    assert.notEqual(cat.id, dog.id);
+    assert.notEqual(cat.sourceUrl, dog.sourceUrl);
+    assert.equal(cat.sourceUrl, 'https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/cat--alice/pet.json');
+    assert.equal(dog.sourceUrl, 'https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/dog--bob/pet.json');
+    const catAsset = path.join(home, 'assets', `${cat.id}.webp`);
+    const dogAsset = path.join(home, 'assets', `${dog.id}.webp`);
+    assert.ok(fs.existsSync(catAsset) && fs.existsSync(dogAsset), '两只宠物的图集文件都应存在');
+    const dogAssetBytes = fs.readFileSync(dogAsset);
+
+    gallery['cat--alice'] = { name: 'Alice Cat V2', atlas: makeAtlas(1536, 2288) };
+    const reinstalled = await managePet('install', 'cat--alice', { home, app, fetchOptions });
+    assert.equal(reinstalled.pets.length, 2, '重装同一 slug 只更新原记录，不新增');
+    const updatedCat = reinstalled.pets.find((pet) => pet.id === cat.id);
+    assert.equal(updatedCat.name, 'Alice Cat V2');
+    assert.ok(fs.existsSync(catAsset) && fs.existsSync(dogAsset), '重装后两个图集文件仍在');
+    assert.ok(fs.readFileSync(dogAsset).equals(dogAssetBytes), '重装 cat--alice 不得改动 dog--bob 的图集');
+    assert.equal(reinstalled.pets.find((pet) => pet.name === 'Bob Dog')?.id, dog.id);
+
+    const legacyId = 'pet-legacy0001-aabbcc';
+    const legacyRecord = {
+      id: legacyId,
+      originalId: 'old-cat',
+      name: 'Legacy Cat',
+      author: 'alice',
+      source: 'awesome-codex-pet',
+      sourceUrl: 'awesome-codex-pet',
+      addedAt: 1000,
+      assetExt: 'webp'
+    };
+    fs.writeFileSync(path.join(home, 'pets.json'), JSON.stringify([...reinstalled.pets, legacyRecord]));
+    const legacyAsset = path.join(home, 'assets', `${legacyId}.webp`);
+    fs.copyFileSync(dogAsset, legacyAsset);
+
+    gallery['cat--alice'] = { name: 'Alice Cat V3', atlas: makeAtlas(1536, 2496) };
+    await managePet('install', 'cat--alice', { home, app, fetchOptions });
+    await managePet('install', 'fox--carol', {
+      home,
+      app,
+      fetchOptions: { fetchFn: mockSlugGallery({ ...gallery, 'fox--carol': { name: 'Carol Fox', atlas: makeAtlas() } }) }
+    });
+    const afterLegacy = await managePet('list', '', { home, app });
+    assert.equal(afterLegacy.pets.length, 4, '存量 sourceUrl 为 awesome-codex-pet 的旧记录不得被新安装合并或覆盖');
+    const stillLegacy = afterLegacy.pets.find((pet) => pet.id === legacyId);
+    assert.equal(stillLegacy.name, 'Legacy Cat');
+    assert.equal(stillLegacy.sourceUrl, 'awesome-codex-pet');
+    assert.ok(fs.existsSync(legacyAsset), '旧记录图集不得被覆盖删除');
+    assert.ok(afterLegacy.pets.some((pet) => pet.name === 'Alice Cat V3'));
+    assert.ok(afterLegacy.pets.some((pet) => pet.name === 'Bob Dog'));
+    assert.ok(afterLegacy.pets.some((pet) => pet.name === 'Carol Fox'));
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

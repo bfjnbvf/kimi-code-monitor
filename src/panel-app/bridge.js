@@ -10,9 +10,12 @@
  *     （parseResetTime 后进 updateResetText）。可选 wallet 字段透传 updateBalance。
  *   - { type: 'event', event }：kap-server 的 WS 消息（type/payload/agent_id…），
  *     按 websocket-session.js 的实时分支翻译成面板状态（游标/重连/去重不管）。
- *   - { type: 'usageDaily', daily, hourly, sessions, secondaryModel }：CLI 长期统计
- *     （wire.jsonl 全量扫描）。daily/hourly 与页内按天积累（accumulate.js）取大合并后
- *     写 panel.usageDailyCache；sessions 是按会话（代理 × 模型）汇总，切会话时做底数。
+ *   - { type: 'usageDaily', daily, hourly, sessions, secondaryModel, source? }：CLI 长期统计。
+ *     source === 'incremental'（页内增量磁盘扫描合并结果，含局部失败保留旧桶的轮次）直接覆盖
+ *     daily/hourly 并接管图表；静态快照兜底（无 source）在扫描接管前与页内积累取 max，接管后缓存作回退底数。
+ *   - { type: 'usageScannerState', status, detail, partial? }：增量扫描器状态。全局 auth 立即回退到静态快照；
+ *     partial:true 的 degraded 表示该轮已产出合并结果，只清零失败计数不回退；无产出的 degraded/error
+ *     连续达到阈值才回退；后续增量结果到达后重新接管。
  *   - { type: 'status', status: 'idle' | 'working' | 'waiting' | 'offline' }：
  *     整体状态灯与宠物联动。
  *   - { type: 'external', providers, unsupported, fetchedAt }：外部账户余额，
@@ -40,12 +43,13 @@ import { setWeeklyQuotaAvailable } from '../content/widget-structure.js';
 import { noteStepUsage, mergeDaily, hasAccumulated, accumulatedRevision } from './accumulate.js';
 import { summarizeStatus, STATUS_LONG } from './status-copy.js';
 import { t } from '../i18n.js';
-import { cacheHintSeed, cacheHintTouch } from '../content/cache-hint.js';
+import { cacheHintSeed, cacheHintTouch, syncCacheHint } from '../content/cache-hint.js';
 import {
   panel,
   noteAgentUsage,
   pushStepSample,
   pushReplayedTurnDuration,
+  updateStepSampleTiming,
   recordTurnDuration,
   registerSessionAgent,
   resetMetrics,
@@ -59,6 +63,7 @@ import {
   renderChart,
   renderStatSlots,
   renderExternal,
+  clearProgress,
   updateBalance,
   updateProgress,
   updateResetText,
@@ -67,6 +72,8 @@ import {
 import {
   petBeginTurn,
   petCompleteTurn,
+  petCancelTurn,
+  petResumeTurn,
   petClockTick,
   getPetStatusSince,
   setPetStatusSince,
@@ -90,7 +97,8 @@ let currentSessionId = DEFAULT_SESSION_ID;
 let lastUsageSeq = 0;
 let lastTurnSeq = -1;
 const completedStepIds = new Set();
-const COMPLETED_STEP_ID_LIMIT = 500;
+// 转录转换事件不带 durable seq，重发只能靠 stepId 去重，窗口需大于常见批次重发跨度
+const COMPLETED_STEP_ID_LIMIT = 2000;
 const completedTurnIds = new Set();
 const COMPLETED_TURN_ID_LIMIT = 200;
 
@@ -104,6 +112,7 @@ const { metrics, sessionSamples, turnDurations, agentTotals, sessionAgentOrder }
 const PANEL_SESSION_CACHE_LIMIT = 30;
 const panelSessionCache = new Map();
 let restoredPetStatusSince = 0;
+let historyReplaySkipSamples = false;
 
 // 工具调用锁：与 websocket-session.js 同策略——结果返回前保持「调用中」，
 // 最短可见 1.5s，释放后回到延迟写入的最新工作状态
@@ -180,6 +189,12 @@ function rememberStep(key) {
   }
 }
 
+function hasCompletedStep(key) {
+  return Boolean(key) && (completedStepIds.has(key) || sessionSamples.some((sample) => (
+    stepEventKey(sample, sample.agentId || 'main') === key
+  )));
+}
+
 function rememberTurn(key) {
   if (!key) return;
   completedTurnIds.delete(key);
@@ -192,7 +207,7 @@ function rememberTurn(key) {
 // turn.ended 去重（对齐 websocket-session.js）：防止重放/重连快照或重复 turn.ended 往 turnDurations 重复追加
 function turnDedupInfo(message, payload, agentId) {
   const seq = Number(message.seq);
-  const hasSeq = Number.isFinite(seq);
+  const hasSeq = message.kcmTranscript !== true && Number.isFinite(seq);
   const turnKey = payload.turnId ? `${agentId}:${payload.turnId}` : '';
   const alreadyRecorded = turnKey
     ? completedTurnIds.has(turnKey)
@@ -202,7 +217,10 @@ function turnDedupInfo(message, payload, agentId) {
 
 function handleStepCompleted(payload, agentId) {
   const key = stepEventKey(payload, agentId);
-  if (key && completedStepIds.has(key)) return;
+  if (hasCompletedStep(key)) {
+    if (updateStepSampleTiming(payload, agentId)) renderAll();
+    return;
+  }
   const usage = normalizeUsage(payload.usage || payload.token_usage);
   panel.metrics.inputTokens += usage.inputTokens;
   panel.metrics.outputTokens += usage.outputTokens;
@@ -248,11 +266,13 @@ function handleAgentStatusEvent(payload) {
 // WS 消息 → 面板状态（只做数据累计 + 渲染；游标/重连/去重由 Swift 侧负责）
 function handleEvent(message) {
   if (!message || typeof message !== 'object') return;
-  if (message.session_id && message.session_id !== currentSessionId) return;
   // 兼容帧式（{type, payload}）与扁平式（字段直接在事件上）两种推送
   const payload = message.payload && typeof message.payload === 'object' ? message.payload : message;
+  const eventSid = message.session_id || payload.session_id;
+  if (eventSid && eventSid !== currentSessionId) return;
   const seq = Number(message.seq);
-  const hasSeq = Number.isFinite(seq);
+  // kcmTranscript 的 seq 是转录批次版本号（同批多 step 共享），不作 durable 游标过滤或推进
+  const hasSeq = message.kcmTranscript !== true && Number.isFinite(seq);
 
   // 重放（订阅应答之前到达的事件）：整段历史不进任何计数器——面板数字已由
   // 本地汇总与同页缓存做底，重放再累加就是双算，只补「哪些代理来过」与折线样本。
@@ -264,21 +284,27 @@ function handleEvent(message) {
       if (message.kcmReplayHistory === true) {
         noteReplayedStep(payload, replayAgent);
         const key = stepEventKey(payload, replayAgent);
-        if (key && !completedStepIds.has(key)) {
-          pushStepSample(payload, replayAgent);
+        if (key && !hasCompletedStep(key)) {
+          if (!historyReplaySkipSamples || sessionSamples.length === 0) pushStepSample(payload, replayAgent);
           rememberStep(key);
-        } else if (!key && sessionSamples.length === 0) {
+        } else if (key) {
+          updateStepSampleTiming(payload, replayAgent);
+        } else if (sessionSamples.length === 0) {
           pushStepSample(payload, replayAgent);
         }
-      } else if ((!hasSeq || seq > lastUsageSeq) && !completedStepIds.has(stepEventKey(payload, replayAgent))) {
+      } else if ((!hasSeq || seq > lastUsageSeq) && !hasCompletedStep(stepEventKey(payload, replayAgent))) {
         handleStepCompleted(payload, replayAgent);
       }
       if (hasSeq) lastUsageSeq = Math.max(lastUsageSeq, seq);
+    } else if (message.type === 'turn.step.timing') {
+      updateStepSampleTiming(payload, eventAgentId(message, payload));
     } else if (message.type === 'turn.ended' || message.type === 'turn.completed') {
       const replayAgent = eventAgentId(message, payload);
       const info = turnDedupInfo(message, payload, replayAgent);
       if (!info.alreadyRecorded) {
-        if (replayAgent === 'main') pushReplayedTurnDuration(payload);
+        if (replayAgent === 'main' && (info.turnKey || !historyReplaySkipSamples)) {
+          pushReplayedTurnDuration(payload);
+        }
         rememberTurn(info.turnKey);
       }
       if (info.hasSeq) lastTurnSeq = Math.max(lastTurnSeq, info.seq);
@@ -289,6 +315,10 @@ function handleEvent(message) {
 
   switch (message.type) {
     case 'turn.started':
+      if (isSubagentEvent(message, payload)) {
+        registerSessionAgent(eventAgentId(message, payload));
+        break;
+      }
       cacheHintTouch(cacheTouchAt(message));
       clearToolStatus();
       petBeginTurn();
@@ -300,14 +330,19 @@ function handleEvent(message) {
       break;
     case 'turn.step.completed': {
       const stepAgent = eventAgentId(message, payload);
-      // 断线补发可能重放已被实时处理过的 step，按序号去重（volatile 帧复用序号，不参与）
+      if (stepAgent === 'main') cacheHintTouch(cacheTouchAt(message));
+      // 断线补发可能重放已被实时处理过的 step，按 durable 序号去重（volatile 帧复用序号，不参与）。
+      // kcmTranscript 事件 hasSeq=false，只靠 hasCompletedStep（含最近折线样本）去重。
       if (!hasSeq || message.volatile === true || seq > lastUsageSeq) {
         handleStepCompleted(payload, stepAgent);
-        if (hasSeq && message.volatile !== true) lastUsageSeq = seq;
+        if (hasSeq && message.volatile !== true) lastUsageSeq = Math.max(lastUsageSeq, seq);
       }
       setAgentWorkStatus(isSubagentEvent(message, payload) ? 'subagent' : 'thinking');
       break;
     }
+    case 'turn.step.timing':
+      if (updateStepSampleTiming(payload, eventAgentId(message, payload))) renderAll();
+      break;
     case 'thinking.delta':
       if (!isSubagentEvent(message, payload) && deferredWorkStatus !== 'thinking') {
         setAgentWorkStatus('thinking');
@@ -348,13 +383,16 @@ function handleEvent(message) {
       const info = turnDedupInfo(message, payload, turnAgent);
       const duration = Number(payload.durationMs ?? payload.duration_ms ?? payload.duration);
       if (!info.alreadyRecorded) {
-        if (turnAgent === 'main' && Number.isFinite(duration) && duration > 0) recordTurnDuration(duration);
         rememberTurn(info.turnKey);
-        clearToolStatus();
-        setAgentStatus('idle');
-        // 折线图：本轮最后一个 step 样本加常驻大节点，区分轮内调用与整轮结束
-        markLastSampleTurnEnd();
-        petCompleteTurn();
+        if (turnAgent === 'main') {
+          cacheHintTouch(cacheTouchAt(message));
+          if (Number.isFinite(duration) && duration > 0) recordTurnDuration(duration);
+          clearToolStatus();
+          setAgentStatus('idle');
+          // 折线图：本轮最后一个 step 样本加常驻大节点，区分轮内调用与整轮结束
+          markLastSampleTurnEnd();
+          petCompleteTurn();
+        }
       }
       if (info.hasSeq) lastTurnSeq = Math.max(lastTurnSeq, info.seq);
       renderAll();
@@ -363,6 +401,7 @@ function handleEvent(message) {
     case 'event.session.work_changed': {
       const busy = Boolean(payload.busy || payload.main_turn_active);
       if (busy && !panel.petTurnActive) break;
+      if (!busy && (panel.petTurnActive || activeToolCalls > 0)) break;
       setAgentWorkStatus(busy ? 'thinking' : 'idle');
       break;
     }
@@ -390,11 +429,19 @@ function handleQuota(msg) {
   const quota = msg.quota || {};
   // loader 的 wallet.js 快照只带 quota.wallet：不动额度窗口与周卡显隐，避免周期清成 --。
   if (QUOTA_USAGE_KEYS.some((key) => key in quota)) {
+    const hasFiveHourKey = 'limit5h' in quota || 'limit_5h' in quota || '5h' in quota;
     const fiveHour = quota.limit5h || quota.limit_5h || quota['5h'];
-    if (fiveHour) {
-      const ratio = Number(fiveHour.usedRatio ?? fiveHour.used_ratio);
-      if (Number.isFinite(ratio)) updateProgress('5h', ratio * 100);
-      updateResetText('5h', parseResetTime(fiveHour.resetAt ?? fiveHour.reset_time));
+    if (fiveHour && typeof fiveHour === 'object') {
+      const rawRatio = fiveHour.usedRatio ?? fiveHour.used_ratio;
+      const ratio = rawRatio == null || rawRatio === '' ? NaN : Number(rawRatio);
+      if (Number.isFinite(ratio)) {
+        updateProgress('5h', ratio * 100);
+        updateResetText('5h', parseResetTime(fiveHour.resetAt ?? fiveHour.reset_time ?? fiveHour.resetTime));
+      } else if (hasFiveHourKey) {
+        clearProgress('5h');
+      }
+    } else if (hasFiveHourKey) {
+      clearProgress('5h');
     }
     const week = weeklyQuota(quota);
     setWeeklyQuotaAvailable(Boolean(week));
@@ -429,20 +476,91 @@ function handleQuota(msg) {
   }
 }
 
-// 看门狗文件（wire.jsonl 全量扫描）的原始日数据：与页内积累分开存，
-// 每次合并都是「文件 ∪ 积累」按天取大（accumulate.js）
+// 页内增量磁盘扫描结果到达后接管图表；全局 auth 立即回退，无新结果产出的连续 degraded/error
+// 达到阈值（3 轮）才回退到静态快照（globalThis.__kcmUsageScannerActive 复位后 loader 的 30s 轮询自动恢复）。
+// 带 partial:true 的 degraded 是「局部失败但已推送合并结果」，不计入回退失败次数。
+let scannerDailyActive = false;
+const SCANNER_FALLBACK_FAILURES = 3;
+let scannerFailureStreak = 0;
 let lastFileDaily = {};
+let lastFileHourly = {};
+let lastFileSessions = {};
+let lastFileSecondaryModel = '';
+let lastLegacyConnected = false;
+let scannerDailyCache = null;
+
+function setScannerActive(active) {
+  scannerDailyActive = active;
+  try {
+    globalThis.__kcmUsageScannerActive = active;
+  } catch {
+    // 忽略
+  }
+}
+
+function deactivateScanner() {
+  setScannerActive(false);
+  scannerFailureStreak = 0;
+  // 扫描器已产出过时保留其最近一次 hourly 与会话汇总，避免回退到安装时陈旧 hourly；
+  // daily 仍回退 lastFileDaily 底数（loader 恢复轮询后会用新快照刷新 hourly 底数）。
+  if (!scannerDailyCache) {
+    panel.usageHourlyCache = lastFileHourly;
+    panel.cliSessionSummary = lastFileSessions;
+  }
+  panel.secondaryModelName = lastLegacyConnected ? lastFileSecondaryModel : '';
+  // 回退到底数后由 refreshDailyChart 按实际合并结果恢复 true，避免空图表显示已连接
+  panel.cliUsageConnected = false;
+  refreshDailyChart();
+}
+
+function handleUsageScannerState(msg) {
+  const status = msg.status;
+  if (status === 'ok' || ((status === 'degraded' || status === 'error') && msg.partial === true)) {
+    scannerFailureStreak = 0;
+    return;
+  }
+  if (status === 'auth') {
+    scannerFailureStreak = 0;
+    if (scannerDailyActive) deactivateScanner();
+    else setScannerActive(false);
+    return;
+  }
+  if (status === 'degraded' || status === 'error') {
+    if (!scannerDailyActive) return;
+    scannerFailureStreak += 1;
+    if (scannerFailureStreak >= SCANNER_FALLBACK_FAILURES) deactivateScanner();
+  }
+}
 
 function handleUsageDaily(msg) {
-  lastFileDaily = msg.daily && typeof msg.daily === 'object' ? msg.daily : {};
-  panel.usageHourlyCache = msg.hourly && typeof msg.hourly === 'object' ? msg.hourly : {};
-  // 按会话（代理 × 模型）汇总：切会话时的本地底数。技能重扫后文件内容变化，
-  // 下一轮轮询就会把新汇总推上来
-  panel.cliSessionSummary = msg.sessions && typeof msg.sessions === 'object' ? msg.sessions : {};
-  panel.cliUsageConnected = msg.connected !== false;
-  panel.secondaryModelName = panel.cliUsageConnected && typeof msg.secondaryModel === 'string'
-    ? msg.secondaryModel
-    : '';
+  const fromScanner = msg.source === 'incremental';
+  if (fromScanner) {
+    scannerFailureStreak = 0;
+    scannerDailyCache = {
+      daily: msg.daily && typeof msg.daily === 'object' ? msg.daily : {},
+      hourly: msg.hourly && typeof msg.hourly === 'object' ? msg.hourly : {},
+      sessions: msg.sessions && typeof msg.sessions === 'object' ? msg.sessions : {},
+      secondaryModel: typeof msg.secondaryModel === 'string' ? msg.secondaryModel : '',
+      connected: msg.connected !== false
+    };
+    setScannerActive(true);
+    panel.usageHourlyCache = scannerDailyCache.hourly;
+    panel.cliSessionSummary = scannerDailyCache.sessions;
+    panel.cliUsageConnected = scannerDailyCache.connected;
+    panel.secondaryModelName = panel.cliUsageConnected ? scannerDailyCache.secondaryModel : '';
+  } else {
+    // 静态快照始终记录为回退底数；扫描接管期间不覆盖当前图表
+    lastFileDaily = msg.daily && typeof msg.daily === 'object' ? msg.daily : {};
+    lastFileHourly = msg.hourly && typeof msg.hourly === 'object' ? msg.hourly : {};
+    lastFileSessions = msg.sessions && typeof msg.sessions === 'object' ? msg.sessions : {};
+    lastFileSecondaryModel = typeof msg.secondaryModel === 'string' ? msg.secondaryModel : '';
+    lastLegacyConnected = msg.connected !== false;
+    if (scannerDailyActive) return;
+    panel.usageHourlyCache = lastFileHourly;
+    panel.cliSessionSummary = lastFileSessions;
+    panel.cliUsageConnected = lastLegacyConnected;
+    panel.secondaryModelName = panel.cliUsageConnected ? lastFileSecondaryModel : '';
+  }
   // loader 的状态行读这个标记区分「文件已载入」与「已进渲染层」
   try {
     globalThis.__kcmDebug = { ...globalThis.__kcmDebug, usageDailyOk: true };
@@ -487,6 +605,7 @@ function applySessionSeed(sid, { agentsOnly = false } = {}) {
 }
 
 let lastChartFileDaily = null;
+let lastChartScannerActive = false;
 let lastChartAccumulatedRevision = -1;
 let lastChartHour = '';
 
@@ -494,23 +613,28 @@ let lastChartHour = '';
 export function refreshDailyChart() {
   const revision = accumulatedRevision();
   const hour = usageHourKey(new Date());
-  if (lastChartFileDaily === lastFileDaily
+  const sourceDaily = scannerDailyActive && scannerDailyCache ? scannerDailyCache.daily : lastFileDaily;
+  if (lastChartFileDaily === sourceDaily
+    && lastChartScannerActive === scannerDailyActive
     && lastChartAccumulatedRevision === revision
     && lastChartHour === hour) return;
-  const merged = mergeDaily(lastFileDaily);
+  const merged = scannerDailyActive ? sourceDaily : mergeDaily(sourceDaily);
   panel.usageDailyCache = merged;
   if (Object.keys(merged).length > 0) panel.cliUsageConnected = true;
   renderChart();
   renderAgents();
   renderStatSlots();
-  lastChartFileDaily = lastFileDaily;
+  lastChartFileDaily = sourceDaily;
+  lastChartScannerActive = scannerDailyActive;
   lastChartAccumulatedRevision = revision;
   lastChartHour = hour;
 }
 
 function handleStatus(msg) {
   if (typeof msg.sessionId === 'string' && msg.sessionId) currentSessionId = msg.sessionId;
-  setAgentStatus(getOwnKey(STATUS_MAP, msg.status) || 'idle');
+  const status = getOwnKey(STATUS_MAP, msg.status) || 'idle';
+  if (status === 'idle' && (panel.petTurnActive || activeToolCalls > 0)) return;
+  setAgentStatus(status);
 }
 
 /** 服务器快照的 usage 是否可用：全零一律当「没拿到」。
@@ -538,6 +662,13 @@ function cachePanelState(sid) {
     lastDuration: metrics.lastDuration,
     agentStatus: metrics.agentStatus,
     petStatusSince: getPetStatusSince(),
+    petTurnActive: Boolean(panel.petTurnActive),
+    activeSubagents: [...panel.activeSubagents],
+    lastTouchAt: panel.cacheHint.lastTouchAt || 0,
+    completedStepIds: [...completedStepIds],
+    completedTurnIds: [...completedTurnIds],
+    lastUsageSeq,
+    lastTurnSeq,
     sessionSamples: sessionSamples.slice(),
     turnDurations: turnDurations.slice(),
     agentTotals: JSON.parse(JSON.stringify(agentTotals)),
@@ -586,6 +717,9 @@ function restorePanelState(sid) {
   copyOwnKeys(panel.agentModelHint, cached.agentModelHint);
   sessionAgentOrder.length = 0;
   sessionAgentOrder.push(...cached.sessionAgentOrder);
+  panel.petTurnActive = Boolean(cached.petTurnActive);
+  panel.activeSubagents.clear();
+  for (const id of cached.activeSubagents || []) panel.activeSubagents.add(id);
   // 计时起点由调用方在 setAgentStatus 之后恢复（状态切换会重置它）
   restoredPetStatusSince = cached.petStatusSince;
   return true;
@@ -629,9 +763,10 @@ function handleSessionSwitch(msg) {
       renderAll();
     }
     const updatedAt = Date.parse(msg.snapshot?.updatedAt || '') || 0;
-    if (updatedAt) cacheHintSeed(updatedAt);
-    if (msg.snapshot?.busy === false) setAgentStatus('idle');
+    if (updatedAt && !panel.cacheHint.lastTouchAt) cacheHintSeed(updatedAt);
+    if (msg.snapshot?.busy === false && !panel.petTurnActive && activeToolCalls === 0) setAgentStatus('idle');
     else if (msg.snapshot?.busy === true && !panel.petTurnActive) setAgentStatus('thinking');
+    syncCacheHint();
     return;
   }
 
@@ -639,15 +774,24 @@ function handleSessionSwitch(msg) {
   //    按代理拆分、宠物计时都能接着上，不用等任何人给数据）
   cachePanelState(currentSessionId);
   currentSessionId = sid;
-  lastUsageSeq = 0;
-  lastTurnSeq = -1;
+  const cachedState = panelSessionCache.get(sid);
+  lastUsageSeq = cachedState?.lastUsageSeq || 0;
+  lastTurnSeq = Number.isFinite(cachedState?.lastTurnSeq) ? cachedState.lastTurnSeq : -1;
   completedStepIds.clear();
+  for (const key of cachedState?.completedStepIds || []) completedStepIds.add(key);
   completedTurnIds.clear();
-  // 缓存计时跟着会话走：快照的 updated_at 是切进来时唯一可用的历史时间
-  cacheHintSeed(Date.parse(msg.snapshot?.updatedAt || '') || 0);
+  for (const key of cachedState?.completedTurnIds || []) completedTurnIds.add(key);
   clearToolStatus();
   resetMetrics();
+  panel.activeSubagents.clear();
+  petCancelTurn();
   const restored = restorePanelState(sid);
+  historyReplaySkipSamples = Boolean(restored && sessionSamples.length > 0);
+  // 缓存计时跟着会话走：优先恢复该会话的缓存时间，快照 updated_at 只在无本地记录时兜底
+  const cachedTouchAt = cachedState?.lastTouchAt || 0;
+  const snapshotTouchAt = Date.parse(msg.snapshot?.updatedAt || '') || 0;
+  cacheHintSeed(cachedTouchAt || snapshotTouchAt || 0);
+  if (restored && panel.petTurnActive) petResumeTurn(sid);
 
   // ② 服务器快照做底：只在 usage 非零时采用——它比缓存新，可以覆盖。
   //    快照只有总量、没有代理维度，所以按代理 × 模型的拆分仍由本地汇总补
@@ -662,16 +806,22 @@ function handleSessionSwitch(msg) {
   }
 
   // ③ 状态：快照的 busy 是独立且可信的字段（usage 为 0 时也照样给），有它就用它；
-  //    否则沿用缓存里的状态，随后的 WS 事件（含收工信号）会把它纠正过来
-  const status = typeof msg.snapshot?.busy === 'boolean'
+  //    否则沿用缓存里的状态，随后的 WS 事件（含收工信号）会把它纠正过来。
+  //    busy:false 不得打断仍在进行的宠物轮次或工具最短可见期。
+  const cachedStatus = panel.metrics.agentStatus;
+  let status = typeof msg.snapshot?.busy === 'boolean'
     ? (msg.snapshot.busy ? 'thinking' : 'idle')
-    : (restored ? panel.metrics.agentStatus : 'idle');
+    : (restored ? cachedStatus : 'idle');
+  if (msg.snapshot?.busy === false && (panel.petTurnActive || activeToolCalls > 0)) {
+    status = PET_ANSWER_STATUSES.includes(cachedStatus) ? cachedStatus : 'thinking';
+  }
   setAgentStatus(status);
   // 恢复宠物计时起点：状态切换会重置它，所以必须放在 setAgentStatus 之后
   if (restored && PET_ANSWER_STATUSES.includes(status)) {
     setPetStatusSince(restoredPetStatusSince);
     petClockTick();
   }
+  syncCacheHint();
 
   renderAll();
   renderStatSlots();
@@ -706,6 +856,9 @@ function dispatch(msg) {
       break;
     case 'usageDaily':
       handleUsageDaily(msg);
+      break;
+    case 'usageScannerState':
+      handleUsageScannerState(msg);
       break;
     case 'status':
       handleStatus(msg);

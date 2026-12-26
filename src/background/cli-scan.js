@@ -23,28 +23,37 @@ const SERVER_FAILURE_COOLDOWN_MS = 30_000;
 
 let cachedServerSource; // undefined = 尚未从存储读取；null = 未配置；对象 = 已配置
 let serverSourceLoadPromise = null;
+let serverSourceRevision = 0;
 let serverProbeCache = { ok: false, checkedAt: 0, info: null, promise: null };
 let serverFailureCooldownUntil = 0;
 
 async function loadServerSource() {
   if (cachedServerSource !== undefined) return cachedServerSource;
   if (serverSourceLoadPromise) return serverSourceLoadPromise;
-  serverSourceLoadPromise = (async () => {
+  const rev = serverSourceRevision;
+  const pending = (async () => {
     try {
       const stored = await chrome.storage.local.get(SERVER_SOURCE_STORAGE_KEY);
       const record = stored[SERVER_SOURCE_STORAGE_KEY];
+      let loaded = null;
       if (record?.origin && record?.tokenEnc) {
         const token = await decryptSecret(record.tokenEnc);
-        cachedServerSource = { origin: normalizeLoopbackOrigin(record.origin), token: String(token || '') };
-      } else {
-        cachedServerSource = null;
+        loaded = { origin: normalizeLoopbackOrigin(record.origin), token: String(token || '') };
       }
+      if (rev !== serverSourceRevision) {
+        return cachedServerSource !== undefined ? cachedServerSource : null;
+      }
+      cachedServerSource = loaded;
+      return cachedServerSource;
     } catch {
-      cachedServerSource = null;
+      // 瞬时读取/解密失败不缓存 null：保持 undefined 供下次重读
+      return cachedServerSource !== undefined ? cachedServerSource : null;
     }
-    return cachedServerSource;
-  })().finally(() => { serverSourceLoadPromise = null; });
-  return serverSourceLoadPromise;
+  })().finally(() => {
+    if (serverSourceLoadPromise === pending) serverSourceLoadPromise = null;
+  });
+  serverSourceLoadPromise = pending;
+  return pending;
 }
 
 export async function setCliServerSource(payload = {}) {
@@ -66,6 +75,7 @@ export async function setCliServerSource(payload = {}) {
   try {
     const tokenEnc = await encryptSecret(token);
     await chrome.storage.local.set({ [SERVER_SOURCE_STORAGE_KEY]: { origin, tokenEnc } });
+    serverSourceRevision += 1;
     cachedServerSource = { origin, token };
     serverProbeCache = { ok: false, checkedAt: 0, info: null, promise: null };
     return { ok: true };
@@ -161,13 +171,35 @@ async function executeCliScan(rootHandle, { directoryName, sourceKey }) {
 
   try {
     const canReuseIndex = !previousState.sourceKey || previousState.sourceKey === sourceKey;
+    const previousIndex = canReuseIndex ? before[KimiCliUsage.INDEX_STORAGE_KEY] : null;
     const result = await KimiCliUsage.scanSessionsDirectory(
       rootHandle,
-      canReuseIndex ? before[KimiCliUsage.INDEX_STORAGE_KEY] : null,
+      previousIndex,
       (progress) => {
         cliUsageScanProgress = progress;
       }
     );
+    // 局部故障隔离：result.index 已为失败文件保留旧桶并标 failed:true，少量失败不阻塞健康文件落盘。
+    // 仅系统性/灾难性失败拒更（全部失败、列到文件却一个没读到、或大面积失败 >50% 且超过 20 个）；
+    // 真正清空会话时 failureCount=0，仍允许更新为空。
+    const failureCount = Math.max(
+      Number(result.skippedFiles) || 0,
+      Array.isArray(result.failures) ? result.failures.length : 0
+    );
+    const fileCount = Number(result.fileCount) || 0;
+    const previousFileCount = canReuseIndex
+      ? (previousIndex?.files
+        ? Object.keys(previousIndex.files).length
+        : Number(previousState.fileCount) || 0)
+      : 0;
+    const systemicFailure = failureCount > 0 && (
+      fileCount === 0
+      || (previousFileCount > 0 && failureCount >= fileCount)
+      || (failureCount > 20 && failureCount / fileCount > 0.5)
+    );
+    if (systemicFailure) {
+      throw new Error(`扫描有 ${failureCount} 个文件读取失败（${result.firstError || '未知错误'}），已保留上次缓存`);
+    }
     const state = {
       connected: true,
       scanning: false,
@@ -177,8 +209,9 @@ async function executeCliScan(rootHandle, { directoryName, sourceKey }) {
       fileCount: result.fileCount,
       changedFiles: result.changedFiles,
       skippedFiles: result.skippedFiles || 0,
-      // 部分文件读取失败时透出首个错误，不再显示泛化文案
-      error: result.firstError || ''
+      error: failureCount > 0
+        ? `${failureCount} 个文件读取失败，已保留其上次数据`
+        : (result.firstError || '')
     };
     await withStorageLock(KimiCliUsage.STATE_STORAGE_KEY, async () => {
       await chrome.storage.local.set({
@@ -272,6 +305,7 @@ export async function disconnectCliUsage() {
   if (cliUsageScanPromise) await cliUsageScanPromise.catch(() => {});
   // 断开同时暂停本地服务自动接入，避免打开中的页面下一轮自动重新连上
   await chrome.storage.local.set({ [SERVER_AUTO_DISABLED_KEY]: true });
+  serverSourceRevision += 1;
   cachedServerSource = null;
   serverProbeCache = { ok: false, checkedAt: 0, info: null, promise: null };
   serverFailureCooldownUntil = 0;
@@ -305,17 +339,14 @@ function broadcastCliUsageState(type) {
 // 将其标记为失败，避免 UI 永久卡在扫描中。
 export async function recoverInterruptedCliScan() {
   try {
-    const stored = await chrome.storage.local.get(KimiCliUsage.STATE_STORAGE_KEY);
-    const state = stored[KimiCliUsage.STATE_STORAGE_KEY];
-    if (state && state.scanning) {
-      await chrome.storage.local.set({
-        [KimiCliUsage.STATE_STORAGE_KEY]: {
-          ...state,
-          scanning: false,
-          error: '上次扫描被浏览器中断，请手动刷新'
-        }
-      });
-    }
+    await updateStorage(KimiCliUsage.STATE_STORAGE_KEY, (state) => {
+      if (!state?.scanning || cliUsageScanPromise) return undefined;
+      return {
+        ...state,
+        scanning: false,
+        error: '上次扫描被浏览器中断，请手动刷新'
+      };
+    });
   } catch (error) {
     // 启动恢复失败静默
   }

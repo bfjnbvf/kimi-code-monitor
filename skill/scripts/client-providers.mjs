@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 客户端供应商探测（跨平台：macOS / Windows，Node ≥16）
+ * 客户端供应商探测（跨平台：macOS / Windows，Node ≥18）
  *
  * 外部账户的来源就是客户端自己的供应商配置（`~/.kimi-code/config.toml`，
  * 在客户端「模型设置」里加的那个）。本脚本走本机 kap-server 的只读接口读它：
@@ -210,6 +210,7 @@ export async function readProviders(port, headers = {}, fetchFn = fetch) {
     signal: AbortSignal.timeout(5000),
     redirect: 'error'
   });
+  if (!r.ok) throw new Error(`读取供应商信息失败（HTTP ${r.status}）`);
   const body = await r.json();
   return Array.isArray(body?.data?.items) ? body.data.items : [];
 }
@@ -220,6 +221,7 @@ export async function readProviderKey(port, id, headers = {}, fetchFn = fetch) {
     signal: AbortSignal.timeout(5000),
     redirect: 'error'
   });
+  if (!r.ok) throw new Error(`读取供应商信息失败（HTTP ${r.status}）`);
   const body = await r.json();
   return typeof body?.data?.api_key === 'string' ? body.data.api_key : '';
 }
@@ -297,5 +299,8 @@ async function main() {
 
 // 直接执行时跑 CLI（realpath 对齐符号链接路径，见 scan.mjs 同款注释）
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  await main();
+  main().catch((error) => {
+    console.error(`FAIL  ${error.message}`);
+    process.exitCode = 1;
+  });
 }

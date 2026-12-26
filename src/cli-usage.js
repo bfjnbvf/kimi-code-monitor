@@ -22,8 +22,11 @@ const SESSIONS_SUMMARY_LIMIT = 200;
 // v5：新增按小时聚合（hourly，供 24h 图表分柱），旧缓存没有，必须全量重扫一次
 // v6：meta.models 由「模型 → token 权重数字」改为「模型 → 用量桶」，按会话汇总
 //     随之改成一行一个（代理 × 模型），旧缓存没有桶结构，必须全量重扫一次
-const INDEX_VERSION = 6;
+// v7：索引项新增 headHash（文件头 4KB 哈希），增量续扫前校验文件头一致，
+//     避免更大的原子替换文件被误判为纯追加，必须全量重扫一次
+const INDEX_VERSION = 7;
 const READ_CHUNK_BYTES = 1024 * 1024;
+const HEAD_HASH_BYTES = 4096;
 
 function openHandleDb() {
   return new Promise((resolve, reject) => {
@@ -227,8 +230,28 @@ function scanStartOffset(file, previous) {
   return scannedToOldEnd && offset < file.size ? offset : 0;
 }
 
+function hashHeadBytes(bytes) {
+  // FNV-1a 32 位 × 2（两个不同种子），确定性且无需外部依赖
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < bytes.length; i += 1) {
+    h1 = Math.imul(h1 ^ bytes[i], 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ bytes[i], 0x811c9dc5) >>> 0;
+  }
+  return `${h1.toString(16)}:${h2.toString(16)}`;
+}
+
 async function scanFile(file, previous, onBytesProcessed, isSubagent = false) {
+  const headSize = Math.min(HEAD_HASH_BYTES, Math.max(0, file.size));
+  const headBytes = new Uint8Array(await file.slice(0, headSize).arrayBuffer());
+  const headHash = hashHeadBytes(headBytes);
   let offset = scanStartOffset(file, previous);
+  if (offset > 0) {
+    const previousHeadSize = Math.min(HEAD_HASH_BYTES, Math.max(0, Number(previous.size)));
+    if (previous?.headHash !== headHash && hashHeadBytes(headBytes.subarray(0, previousHeadSize)) !== previous?.headHash) {
+      offset = 0;
+    }
+  }
   const canAppend = offset > 0;
   const daily = canAppend && previous.daily && typeof previous.daily === 'object'
     ? structuredClone(previous.daily)
@@ -265,6 +288,7 @@ async function scanFile(file, previous, onBytesProcessed, isSubagent = false) {
     size: file.size,
     lastModified: file.lastModified,
     offset,
+    headHash,
     usageRecords,
     daily: KimiMetrics.pruneDailyUsage(daily),
     hourly: KimiMetrics.pruneHourlyUsage(hourly),
@@ -284,6 +308,11 @@ async function listWireFiles(sessionsHandle) {
       try {
         agentsHandle = await sessionHandle.getDirectoryHandle('agents');
       } catch (error) {
+        // 仅明确不存在（NotFoundError / 404）跳过；权限/IO/5xx 等其余错误向上抛，避免静默漏批
+        const isMissing = error?.name === 'NotFoundError'
+          || error?.status === 404
+          || error?.code === 404;
+        if (!isMissing) throw error;
         continue;
       }
       for await (const [agentName, agentHandle] of agentsHandle.entries()) {
@@ -296,7 +325,12 @@ async function listWireFiles(sessionsHandle) {
             isSubagent: isSubagentAgentName(agentName)
           });
         } catch (error) {
-          // 尚未生成 wire.jsonl 的代理跳过。
+          // 仅明确不存在（HTTP 404 / NotFoundError）视为尚未生成 wire.jsonl；
+          // 401/403/5xx 等其余错误向上抛，保留旧缓存并由上层回退目录句柄。
+          const isMissing = error?.status === 404
+            || error?.code === 404
+            || error?.name === 'NotFoundError';
+          if (!isMissing) throw error;
         }
       }
     }

@@ -122,7 +122,7 @@ function install(app) {
   try {
     fs.mkdirSync(next, { recursive: true });
     fs.copyFileSync(source, path.join(next, 'kfp.js'));
-    if (fs.existsSync(wasm)) fs.cpSync(wasm, path.join(next, 'wasm'), { recursive: true });
+    if (fs.existsSync(wasm)) fs.cpSync(wasm, path.join(next, 'wasm'), { recursive: true, filter: (source) => !source.endsWith('.br') });
     fs.writeFileSync(path.join(next, 'VERSION'), `${manifest.version}\n`);
     const hash = crypto.createHash('sha256').update(fs.readFileSync(source)).digest('hex').slice(0, 8);
     if (fs.existsSync(target)) fs.renameSync(target, previous);

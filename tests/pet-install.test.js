@@ -331,3 +331,106 @@ test('parsePage：curl 安装命令优先于页面同时提供的 zip', () => {
   assert.equal(plan.kind, 'slug');
   assert.equal(plan.slug, 'tanjiro-kamado--wangfan002');
 });
+
+
+test('codexpet.top 详情页通过 install 命令或 URL slug 兜底识别 slug，不再误判失败', () => {
+  const html = '<html><script>window.__DATA__={"installCommand":"npx --yes @legeling/codex-pet install gpt-dragon-girl--legeling"}</script></html>';
+  assert.deepEqual(parsePage(html, 'https://codexpet.top/pets/gpt-dragon-girl--legeling'), {
+    kind: 'slug',
+    slug: 'gpt-dragon-girl--legeling',
+    rawBase: 'https://raw.githubusercontent.com/legeling/awesome-codex-pet/main',
+  });
+  assert.equal(parsePage('<html>静态兜底文案</html>', 'https://codexpet.top/zh/pets/anya--chenxin-dlut').slug, 'anya--chenxin-dlut');
+  assert.equal(parseInput('https://codexpet.top/pets/gpt-dragon-girl--legeling').kind, 'page');
+});
+
+test('parsePage：install 文字不抢占明确素材对（petjson/sprite 与 petjson.json/sprite.webp）', () => {
+  const fromAssets = parsePage(
+    '<p>Run install foo--bar to get started</p><a href="/files/pet.json">json</a><img src="/files/spritesheet.webp">',
+    'https://example.com/gallery/page'
+  );
+  assert.deepEqual(fromAssets, {
+    kind: 'pair',
+    petJsonUrl: 'https://example.com/files/pet.json',
+    spriteUrl: 'https://example.com/files/spritesheet.webp'
+  });
+
+  const scriptLike = `<p>before install foo--bar</p>\n${PETDEX_SCRIPT}`;
+  const fromScript = parsePage(scriptLike, 'https://petdex.dev/pets/other');
+  assert.equal(fromScript.kind, 'pair');
+  assert.equal(fromScript.petJsonUrl, 'https://assets.petdex.dev/pets/sasuke-uchiha-1f598b965f64/petjson.json');
+});
+
+test('parsePage：install 文字不抢占有效 zip（codex-pets.net 或普通 .zip 链接）', () => {
+  assert.deepEqual(
+    parsePage(
+      '<p>install foo--bar</p><a href="https://codex-pets.net/api/pets/bar/download?v=2">下载</a>',
+      'https://codex-pets.net/pets/bar'
+    ),
+    { kind: 'zip', url: 'https://codex-pets.net/api/pets/bar/download?v=2' }
+  );
+  assert.deepEqual(
+    parsePage('<p>install foo--bar</p><a href="/dl/pet-pack.zip">下载</a>', 'https://example.com/gallery'),
+    { kind: 'zip', url: 'https://example.com/dl/pet-pack.zip' }
+  );
+});
+
+test('parsePage：URL 末段 slug 兜底仅限 codexpet.top 的 /pets/<slug>（含语言前缀）', () => {
+  const expected = { kind: 'slug', slug: 'cat--alice', rawBase: 'https://raw.githubusercontent.com/legeling/awesome-codex-pet/main' };
+  assert.deepEqual(parsePage('<html>详情页</html>', 'https://codexpet.top/pets/cat--alice'), expected);
+  assert.deepEqual(parsePage('<html>详情页</html>', 'https://www.codexpet.top/zh/pets/cat--alice/'), expected);
+  assert.throws(() => parsePage('<html>nothing</html>', 'https://codexpet.top/blog/cat--alice'), /未找到宠物素材或安装入口/);
+  assert.throws(() => parsePage('<html>nothing</html>', 'https://codexpet.top/cat--alice'), /未找到宠物素材或安装入口/);
+});
+
+test('parsePage / parseInput：GitHub 仓库 URL 末段像 slug 也不走默认仓库兜底', () => {
+  assert.deepEqual(parseInput('https://github.com/some-org/my--tool'), {
+    kind: 'page',
+    url: 'https://github.com/some-org/my--tool'
+  });
+  assert.throws(
+    () => parsePage('<html>nothing</html>', 'https://github.com/some-org/my--tool'),
+    /未找到宠物素材或安装入口/
+  );
+});
+
+test('fetchBytes 正文流停滞超时报下载超时而非 AbortError，外部 signal 取消仍为 AbortError', async () => {
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    const stalledFetch = async (_url, init) => ({
+      ok: true,
+      status: 200,
+      type: 'default',
+      headers: new Headers(),
+      body: new ReadableStream({
+        start(controller) {
+          init.signal.addEventListener('abort', () => controller.error(init.signal.reason), { once: true });
+        },
+      }),
+    });
+    await assert.rejects(
+      fetchBytes('https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pet.json', 1024, {
+        timeoutMs: 60,
+        fetchFn: stalledFetch,
+      }),
+      (error) => error.name !== 'AbortError' && /下载超时/.test(error.message),
+    );
+
+    const external = new AbortController();
+    const timer = setTimeout(() => external.abort(), 30);
+    try {
+      await assert.rejects(
+        fetchBytes('https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pet.json', 1024, {
+          timeoutMs: 5000,
+          signal: external.signal,
+          fetchFn: stalledFetch,
+        }),
+        (error) => error.name === 'AbortError',
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    clearInterval(keepAlive);
+  }
+});

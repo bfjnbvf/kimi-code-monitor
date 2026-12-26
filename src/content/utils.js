@@ -86,6 +86,14 @@ export function localApiAuthHeaders(token) {
 }
 
 export function parseResetTime(value) {
+  if (typeof value === 'number'
+    || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)))) {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return null;
+    if (numeric >= 1e9 && numeric < 1e11) return Math.round(numeric * 1000);
+    if (numeric >= 1e11) return Math.round(numeric);
+    return null;
+  }
   const time = Date.parse(value || '');
   return Number.isFinite(time) ? time : null;
 }

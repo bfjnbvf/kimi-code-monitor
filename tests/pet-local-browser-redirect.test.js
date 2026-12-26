@@ -57,16 +57,21 @@ test('浏览器回归：popup 安装路径在真实 Chrome 中识别 opaqueredir
         res.end(`<!doctype html><html><body><pre id="out">pending</pre><script type="module">
           import { fetchPetData, parseInput } from '/install.js';
           const out = {};
+          const localHostOption = { allowedHosts: ['petdex.dev:${port}'], requireHttps: true };
           try {
-            const r = await fetchPetData(parseInput('https://petdex.dev:${port}/gallery/demo'));
+            const r = await fetchPetData(parseInput('https://petdex.dev:${port}/gallery/demo'), '', localHostOption);
             out.ok = r.info.name;
           } catch (e) { out.okErr = e.message; }
           for (const [key, p] of [['redirInternal', '/redir-internal'], ['redirOfficial', '/redir-official']]) {
             try {
-              await fetchPetData(parseInput('https://petdex.dev:${port}' + p));
+              await fetchPetData(parseInput('https://petdex.dev:${port}' + p), '', localHostOption);
               out[key] = 'unexpected-success';
             } catch (e) { out[key] = e.message; }
           }
+          try {
+            await fetchPetData(parseInput('https://petdex.dev:${port}/gallery/demo'), '', { allowedHosts: ['petdex.dev'], requireHttps: true });
+            out.bareHostPort = 'unexpected-success';
+          } catch (e) { out.bareHostPort = e.message; }
           document.getElementById('out').textContent = JSON.stringify(out);
         </script></body></html>`);
       } else if (req.url === '/install.js') {
@@ -100,6 +105,7 @@ test('浏览器回归：popup 安装路径在真实 Chrome 中识别 opaqueredir
 
     const { stdout: dom } = await run(chrome, [
       '--headless=new',
+      '--use-mock-keychain',
       '--disable-gpu',
       '--no-first-run',
       '--no-proxy-server',
@@ -118,6 +124,7 @@ test('浏览器回归：popup 安装路径在真实 Chrome 中识别 opaqueredir
     assert.equal(result.ok, 'BrowserPet', `官方直连安装应成功：${JSON.stringify(result)}`);
     assert.match(result.redirInternal, /无法校验重定向目标/);
     assert.match(result.redirOfficial, /无法校验重定向目标/);
+    assert.match(result.bareHostPort, /不允许的宠物下载主机/, '不带端口的白名单条目不得放行高端口');
     assert.equal(hits.filter((u) => u === '/meta/pet.json').length, 1, '浏览器不得盲目跟随重定向再次请求 /meta/pet.json');
     assert.ok(!hits.includes('/internal-secret'), '浏览器不得请求重定向到的内网地址');
   } finally {

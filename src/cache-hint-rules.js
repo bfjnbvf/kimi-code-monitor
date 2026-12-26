@@ -35,8 +35,8 @@ export function formatCacheRemaining(ms) {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-/** 会话列表的相对时间文本 → 空闲分钟数：27m / 28 分钟 / 29分钟前 → 27/28/29；1h/刚刚 → null */
+/** 会话列表的相对时间文本 → 空闲分钟数：27m / 27 mins ago / 29分钟前 → 27；1h 27m / 刚刚 → null */
 export function parseIdleMinutes(text) {
-  const m = String(text || '').trim().match(/(\d+)\s*(?:minutes?|min|m|分钟|分)(?:前|\s*ago)?$/i);
+  const m = String(text || '').trim().match(/^(\d+)\s*(?:minutes?|mins?|m|分钟|分)\s*(?:前|ago)?$/i);
   return m ? Number(m[1]) : null;
 }

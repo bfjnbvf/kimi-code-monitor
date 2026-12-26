@@ -89,9 +89,10 @@ def read_state(session_dir):
     if not state_file.is_file():
         return {}
     try:
-        return json.loads(state_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def file_fingerprint(wire_path, size):
@@ -121,7 +122,9 @@ def extract_records(lines):
     for line_no, _, line in lines:
         try:
             obj = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
             continue
         event_type = obj.get("type")
         ts = normalize_ts(obj.get("time"))
@@ -130,17 +133,18 @@ def extract_records(lines):
             prompt_id = obj.get("promptId") or f"line-{line_no}"
             records.append((f"prompt:{prompt_id}", "user", ts, content_text(obj.get("input")), event_type, line_no))
         elif event_type == "context.append_message":
-            message = obj.get("message") or {}
-            role = message.get("role")
-            if role in ("user", "assistant"):
-                message_id = message.get("id") or f"line-{line_no}"
-                prefix = "prompt" if role == "user" else "message"
-                records.append((f"{prefix}:{message_id}", role, ts, content_text(message.get("content")), event_type, line_no))
+            message = obj.get("message")
+            if isinstance(message, dict):
+                role = message.get("role")
+                if role in ("user", "assistant"):
+                    message_id = message.get("id") or f"line-{line_no}"
+                    prefix = "prompt" if role == "user" else "message"
+                    records.append((f"{prefix}:{message_id}", role, ts, content_text(message.get("content")), event_type, line_no))
         elif event_type == "context.append_loop_event":
-            event = obj.get("event") or {}
-            if event.get("type") == "content.part":
-                part = event.get("part") or {}
-                if part.get("type") == "text":
+            event = obj.get("event")
+            if isinstance(event, dict) and event.get("type") == "content.part":
+                part = event.get("part")
+                if isinstance(part, dict) and part.get("type") == "text":
                     part_id = event.get("uuid") or f"line-{line_no}"
                     records.append((f"part:{part_id}", "assistant", ts, part.get("text"), "content.part.text", line_no))
         for key, role, record_ts, text, source, source_line in records:
@@ -240,13 +244,18 @@ def upsert_session(db, wire_path, session_id):
         return
     state = read_state(session_dir)
     cwd = state.get("cwd") or ""
+    if not isinstance(cwd, str):
+        cwd = ""
+    title = state.get("title")
+    if not isinstance(title, str) or not title:
+        title = "未命名会话"
     workspace_label = Path(cwd).name if cwd else path.parents[3].name
     db.execute(
         "INSERT OR REPLACE INTO sessions(id, workspace, title, cwd, updated_at, archived, state_mtime, state_size) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
             session_id,
             workspace_label,
-            state.get("title") or "未命名会话",
+            title,
             cwd,
             normalize_ts(state.get("updatedAt")),
             1 if state.get("archived") else 0,
@@ -258,6 +267,18 @@ def upsert_session(db, wire_path, session_id):
 
 def index_files(db, sessions_root, limit, progress=False):
     started = time.monotonic()
+    if not Path(sessions_root).is_dir():
+        return {
+            "selected_files": 0,
+            "full_reindexed_files": 0,
+            "appended_files": 0,
+            "skipped_files": 0,
+            "deleted_files": 0,
+            "failed_files": 0,
+            "new_records": 0,
+            "selected_source_bytes": 0,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
     files = iter_wire_files(sessions_root, limit)
     indexed = appended = skipped = failed = records_count = deleted_files = 0
     source_bytes = 0
@@ -279,8 +300,7 @@ def index_files(db, sessions_root, limit, progress=False):
 
             can_append = bool(
                 previous
-                and previous[2] > 0
-                and previous[2] == previous[1]
+                and 0 < previous[2] <= previous[1]
                 and stat.st_size > previous[1]
                 and previous[4]
                 and file_fingerprint(wire_path, previous[1]) == previous[4]
@@ -316,7 +336,7 @@ def index_files(db, sessions_root, limit, progress=False):
                 indexed += 1
             if progress and (indexed + appended + skipped + failed) % 100 == 0:
                 print(f"PROGRESS files={indexed + appended + skipped + failed}/{len(files)}", file=sys.stderr)
-        except (OSError, sqlite3.Error) as error:
+        except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError) as error:
             db.rollback()
             failed += 1
             print(f"SKIP {wire_path}: {error}", file=sys.stderr)
@@ -384,6 +404,15 @@ def match_snippet(text, query):
     positions = sorted({match.start() for pattern in patterns for match in pattern.finditer(cleaned)})
     if not positions:
         return cleaned[:160] + ("…" if len(cleaned) > 160 else "")
+    if len(positions) > 512:
+        sample_size = 512
+        last_index = len(positions) - 1
+        sampled = {positions[i * last_index // (sample_size - 1)] for i in range(sample_size)}
+        for pattern in patterns:
+            first = pattern.search(cleaned)
+            if first:
+                sampled.add(first.start())
+        positions = sorted(sampled)
     window_len = 160
     best_score = None
     best_window = (0, min(len(cleaned), window_len))
@@ -400,17 +429,35 @@ def match_snippet(text, query):
     return ("…" if start > 0 else "") + cleaned[start:end] + ("…" if end < len(cleaned) else "")
 
 
+def clean_query(query):
+    text = str(query or "").replace("\x00", "")
+    return "".join(ch for ch in text if ch in "\t\n\r " or ord(ch) >= 32)
+
+
 def fts_query(query):
+    query = clean_query(query)
     terms = [term for term in query.split() if term]
-    clauses = []
-    params = []
+    long_terms = []
+    short_terms = []
+    seen_long = set()
+    seen_short = set()
     for term in terms:
         if len(term) >= 3:
-            clauses.append("messages_fts MATCH ?")
-            params.append('"' + term.replace('"', '""') + '"')
-        else:
-            clauses.append("m.text LIKE ? ESCAPE '\\'")
-            params.append(like_pattern(term))
+            if term not in seen_long:
+                seen_long.add(term)
+                long_terms.append(term)
+        elif term not in seen_short:
+            seen_short.add(term)
+            short_terms.append(term)
+    clauses = []
+    params = []
+    for term in short_terms[:32]:
+        clauses.append("m.text LIKE ? ESCAPE '\\'")
+        params.append(like_pattern(term))
+    if long_terms:
+        match = " AND ".join('"' + term.replace('"', '""') + '"' for term in long_terms)
+        clauses.append("messages_fts MATCH ?")
+        params.append(match)
     return " AND ".join(clauses), params
 
 
@@ -526,7 +573,7 @@ def content_search(db, query, limit, days, status, workspace, from_ts, to_ts, ro
 
 
 def search_page(db, query, limit, days, status, workspace, scope="all", from_ts=None, to_ts=None, offset=0, role="all"):
-    query = query.strip()
+    query = clean_query(query).strip()
     limit = max(1, int(limit))
     offset = max(0, int(offset))
     if role not in ("all", "user", "assistant"):
@@ -621,7 +668,7 @@ def main():
         if args.command == "stats":
             print(json.dumps(stats(db, args.index), ensure_ascii=False, indent=2))
         else:
-            for (session_id, title, workspace, role, ts, snippet, _, _), count in search(db, args.query, args.limit, args.days, args.status, args.workspace):
+            for (session_id, title, workspace, role, ts, _archived, snippet), count in search(db, args.query, args.limit, args.days, args.status, args.workspace):
                 print(json.dumps({
                     "session_id": session_id,
                     "title": title,

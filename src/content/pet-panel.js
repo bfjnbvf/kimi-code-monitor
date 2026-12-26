@@ -67,7 +67,9 @@ const PET_POS_STORAGE_KEY = 'kimi-statusbar.petPos';
 const PET_SCALE_STORAGE_KEY = 'kimi-statusbar.petScale'; // 宠物大小（百分比 50–150）
 const PET_LOOK_RADIUS = 200;
 let roamPet = null;
-let roamPetStarting = false;
+let roamPetStartSeq = 0;
+let roamPetInFlightToken = null;
+let roamPetPosLoadPromise = null;
 let roamPetEnabledFlag = false;
 let roamPetAssetUrl = '';
 let roamPetPos = null;
@@ -212,6 +214,12 @@ export function petCancelTurn() {
   petTurnSessionId = '';
   panel.petTurnActive = false;
   petTurnSince = 0;
+}
+
+export function petResumeTurn(sessionId) {
+  petTurnSessionId = sessionId || '';
+  panel.petTurnActive = Boolean(sessionId);
+  petTurnSince = Date.now();
 }
 
 export function petCompleteTurn() {
@@ -388,39 +396,62 @@ export function roamPetSetStatus(display) {
   }
 }
 
-export async function roamPetStart() {
-  if (roamPet || roamPetStarting || deps.isDisposed()) return;
-  if (!roamPetEnabledFlag || !roamPetAssetUrl || !document.body) return;
-  roamPetStarting = true;
-  const assetUrl = roamPetAssetUrl;
-  const startPos = roamPetPos;
-  try {
-    const instance = await createRoamPet({
-      imageUrl: assetUrl,
-      position: startPos,
-      zIndex: 9998,
-      scale: roamPetScale,
-      look: { enabled: true, radius: PET_LOOK_RADIUS },
-      onPositionChange: (pos) => {
+function roamPetLoadPosOnce() {
+  if (!roamPetPosLoadPromise) {
+    roamPetPosLoadPromise = chrome.storage.local.get([PET_POS_STORAGE_KEY]).then((stored) => {
+      const pos = stored?.[PET_POS_STORAGE_KEY];
+      if (roamPetPos === null && pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
         roamPetPos = pos;
-        chrome.storage.local.set({ [PET_POS_STORAGE_KEY]: pos }).catch(() => {});
       }
-    });
-    // 等待素材期间页面已销毁、开关被关掉或素材已更换：立即回收，避免僵尸宠物
-    if (deps.isDisposed() || !roamPetEnabledFlag || assetUrl !== roamPetAssetUrl) {
-      instance.destroy();
-      return;
-    }
-    roamPet = instance;
-    roamPetSetStatus(getDisplayedAgentStatus() || 'idle');
-  } catch (error) {
-    console.warn('[Kimi Status] 桌面宠物加载失败', error);
-  } finally {
-    roamPetStarting = false;
+    }).catch(() => {});
   }
+  return roamPetPosLoadPromise;
+}
+
+export function roamPetStart() {
+  if (roamPet || deps.isDisposed()) return;
+  if (!roamPetEnabledFlag || !roamPetAssetUrl || !document.body) return;
+  const assetUrl = roamPetAssetUrl;
+  const scale = roamPetScale;
+  const key = `${assetUrl}#${scale}`;
+  if (roamPetInFlightToken && roamPetInFlightToken.key === key) return roamPetInFlightToken.promise;
+  const token = { key };
+  const seq = ++roamPetStartSeq;
+  token.promise = (async () => {
+    try {
+      await roamPetLoadPosOnce();
+      if (deps.isDisposed() || seq !== roamPetStartSeq || !roamPetEnabledFlag || assetUrl !== roamPetAssetUrl || scale !== roamPetScale) return;
+      const instance = await createRoamPet({
+        imageUrl: assetUrl,
+        position: roamPetPos,
+        zIndex: 9998,
+        scale,
+        look: { enabled: true, radius: PET_LOOK_RADIUS },
+        onPositionChange: (pos) => {
+          roamPetPos = pos;
+          chrome.storage.local.set({ [PET_POS_STORAGE_KEY]: pos }).catch(() => {});
+        }
+      });
+      // 等待素材期间页面已销毁、被新一次启动取代，或开关/素材/大小已变更：立即回收，避免僵尸宠物
+      if (deps.isDisposed() || seq !== roamPetStartSeq || !roamPetEnabledFlag || assetUrl !== roamPetAssetUrl || scale !== roamPetScale) {
+        instance.destroy();
+        return;
+      }
+      roamPet = instance;
+      roamPetSetStatus(getDisplayedAgentStatus() || 'idle');
+    } catch (error) {
+      console.warn('[Kimi Status] 桌面宠物加载失败', error);
+    }
+  })().finally(() => {
+    if (roamPetInFlightToken === token) roamPetInFlightToken = null;
+  });
+  roamPetInFlightToken = token;
+  return token.promise;
 }
 
 export function roamPetStop() {
+  roamPetStartSeq += 1;
+  roamPetInFlightToken = null;
   if (!roamPet) return;
   try {
     roamPet.destroy();

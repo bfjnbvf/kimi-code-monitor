@@ -25,6 +25,7 @@ import {
   sparkResizeObserver
 } from './render.js';
 import { petStart, petHandleToggle, petSyncRendering } from './pet-panel.js';
+import { syncCacheHint } from './cache-hint.js';
 import { start as startWalkthrough } from './walkthrough.js';
 import { t } from '../i18n.js';
 
@@ -313,6 +314,7 @@ export function renderWidgetStructure() {
   renderChart();
   renderPetStats();
   petStart();
+  syncCacheHint();
 }
 
 // 配置入口：归一化后重建结构；persist 时写入 chrome.storage 供跨页面同步

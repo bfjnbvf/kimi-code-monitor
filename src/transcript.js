@@ -25,12 +25,24 @@ function stepPayload(step) {
   };
 }
 
+function messageSeq(message) {
+  const raw = message?.seq ?? message?.payload?.seq;
+  if (raw == null || raw === '') return null;
+  const seq = Number(raw);
+  return Number.isFinite(seq) ? seq : null;
+}
+
 function event(message, agentId, type, payload) {
+  const seq = messageSeq(message);
+  const rawWsSeq = message?.seq;
+  const wsSeq = rawWsSeq != null && rawWsSeq !== '' && Number.isFinite(Number(rawWsSeq)) ? Number(rawWsSeq) : null;
   return {
     type,
     session_id: message.session_id,
     agent_id: agentId,
     timestamp: message.timestamp ?? message.event_created_at,
+    ...(seq != null ? { seq } : {}),
+    ...(wsSeq != null ? { wsSeq } : {}),
     payload,
     kcmTranscript: true
   };
@@ -84,6 +96,9 @@ export function transcriptEvents(message) {
 }
 
 const PROTOCOL3_CACHE_LIMIT = 500;
+const PROTOCOL3_TERMINAL_STEP_OUTCOMES = new Set([
+  'completed', 'succeeded', 'failed', 'aborted', 'interrupted', 'error'
+]);
 
 function rememberBounded(map, key, value) {
   map.delete(key);
@@ -108,6 +123,7 @@ function protocol3Timing(timing) {
 export function createProtocol3Transcript() {
   const modelsByAgent = new Map();
   const timingByStep = new Map();
+  const completedSteps = new Set();
   const itemTypes = new Map();
   const itemSteps = new Map();
   const agentIds = new Set(['main']);
@@ -141,9 +157,11 @@ export function createProtocol3Transcript() {
 
   function protocol3StepEvent(message, turnId, step) {
     if (!step || typeof step !== 'object' || !step.usage) return null;
+    if (!PROTOCOL3_TERMINAL_STEP_OUTCOMES.has(step.outcome)) return null;
     const agentId = message.agent_id || 'main';
-    const timing = timingByStep.get(protocol3StepKey(agentId, turnId, step.index));
-    return event(message, agentId, 'turn.step.completed', {
+    const key = protocol3StepKey(agentId, turnId, step.index);
+    const timing = timingByStep.get(key);
+    const converted = event(message, agentId, 'turn.step.completed', {
       usage: step.usage,
       model: modelsByAgent.get(agentId),
       stepId: `${turnId}.${step.index}`,
@@ -151,6 +169,22 @@ export function createProtocol3Transcript() {
       ordinal: step.index,
       state: step.outcome,
       finishReason: step.finish_reason,
+      llmTiming: protocol3Timing(timing)
+    });
+    if (completedSteps.size >= PROTOCOL3_CACHE_LIMIT) {
+      completedSteps.delete(completedSteps.values().next().value);
+    }
+    completedSteps.add(key);
+    return converted;
+  }
+
+  function timingBackfillEvent(message, agentId, turnId, stepIndex, timing) {
+    if (stepIndex == null || !timing) return null;
+    if (!completedSteps.has(protocol3StepKey(agentId, turnId, stepIndex))) return null;
+    return event(message, agentId, 'turn.step.timing', {
+      stepId: `${turnId}.${stepIndex}`,
+      turnId,
+      ordinal: stepIndex,
       llmTiming: protocol3Timing(timing)
     });
   }
@@ -190,6 +224,9 @@ export function createProtocol3Transcript() {
     const prefix = `${agentId}\0${turnId}\0`;
     for (const key of timingByStep.keys()) {
       if (key.startsWith(prefix)) timingByStep.delete(key);
+    }
+    for (const key of completedSteps) {
+      if (key.startsWith(prefix)) completedSteps.delete(key);
     }
     for (const key of itemTypes.keys()) {
       if (key.startsWith(prefix)) itemTypes.delete(key);
@@ -241,13 +278,21 @@ export function createProtocol3Transcript() {
     }
     if (message.type === 'item.started' || message.type === 'item.ended') {
       noteItem(message, message.turn_id, message.item);
-      if (message.item?.type !== 'tool_call') return [];
-      return [event(
+      const stepIndex = message.item?.type === 'model_context'
+        ? undefined
+        : (message.item?.step_index
+          ?? itemSteps.get(protocol3StepKey(agentId, message.turn_id, message.item?.item_id)));
+      const timingEvent = message.type === 'item.ended'
+        ? timingBackfillEvent(message, agentId, message.turn_id, stepIndex, message.item?.debug?.timing)
+        : null;
+      if (message.item?.type !== 'tool_call') return timingEvent ? [timingEvent] : [];
+      const converted = event(
         message,
         agentId,
         message.type === 'item.started' ? 'tool.call.started' : 'tool.result',
         {}
-      )];
+      );
+      return timingEvent ? [converted, timingEvent] : [converted];
     }
     if (message.type === 'item.updated') {
       const turnId = message.turn_id;
@@ -257,7 +302,8 @@ export function createProtocol3Transcript() {
       if (stepIndex != null) {
         rememberBounded(timingByStep, protocol3StepKey(agentId, turnId, stepIndex), message.set.debug.timing);
       }
-      return [];
+      const timingEvent = timingBackfillEvent(message, agentId, turnId, stepIndex, message.set.debug.timing);
+      return timingEvent ? [timingEvent] : [];
     }
     if (message.type === 'item.delta') {
       const itemType = itemTypes.get(protocol3StepKey(agentId, message.turn_id, message.item_id));
@@ -270,10 +316,12 @@ export function createProtocol3Transcript() {
       return [];
     }
     if (message.type === 'session_event' && message.payload && typeof message.payload === 'object') {
+      const seq = messageSeq(message);
       return [{
         ...message.payload,
-        session_id: message.session_id,
+        session_id: message.session_id || message.payload.session_id,
         timestamp: message.timestamp,
+        ...(seq != null ? { seq } : {}),
         kcmTranscript: true
       }];
     }

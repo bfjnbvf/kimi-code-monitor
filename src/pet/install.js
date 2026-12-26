@@ -61,6 +61,8 @@ const MIN_ROWS = 9;
  * 解析用户输入，返回下载计划。
  * @returns {{kind:'slug', slug:string, rawBase:string} | {kind:'zip', url:string} | {kind:'petdex', url:string}}
  */
+const TOKEN_SLUG_RE = /(?:^|[\s'"=])([a-z0-9][a-z0-9-]*--[a-z0-9][a-z0-9-]*)(?=$|[\s'"\\])/;
+
 function parseInput(text) {
   const input = (text || '').trim();
   if (!input) throw new Error('请粘贴安装命令或宠物 slug');
@@ -68,17 +70,25 @@ function parseInput(text) {
   if (zipMatch) return { kind: 'zip', url: zipMatch[0] };
   const petdexMatch = input.match(PETDEX_INSTALL_RE);
   if (petdexMatch) return { kind: 'petdex', url: petdexMatch[0] };
-  const slugMatch = input.match(SLUG_RE);
-  if (slugMatch) {
-    const baseMatch = input.match(RAW_BASE_RE);
-    return { kind: 'slug', slug: slugMatch[0], rawBase: baseMatch ? baseMatch[1] : DEFAULT_RAW_BASE };
-  }
+  // 完整 URL 优先按 URL 处理，避免路径段里的 foo--bar 被当成 slug
   try {
     const url = new URL(input);
     if (['http:', 'https:'].includes(url.protocol)) {
       return { kind: url.pathname.toLowerCase().endsWith('.zip') ? 'zip' : 'page', url: url.href };
     }
   } catch {}
+  const baseMatch = input.match(RAW_BASE_RE);
+  if (ANCHORED_SLUG_RE.test(input)) {
+    return { kind: 'slug', slug: input, rawBase: baseMatch ? baseMatch[1] : DEFAULT_RAW_BASE };
+  }
+  if (baseMatch) {
+    const tokenMatch = input.match(TOKEN_SLUG_RE);
+    if (tokenMatch) return { kind: 'slug', slug: tokenMatch[1], rawBase: baseMatch[1] };
+  }
+  const tokenMatch = input.match(TOKEN_SLUG_RE);
+  if (tokenMatch) {
+    return { kind: 'slug', slug: tokenMatch[1], rawBase: baseMatch ? baseMatch[1] : DEFAULT_RAW_BASE };
+  }
   throw new Error('格式错误');
 }
 
@@ -103,8 +113,7 @@ function parsePage(html, pageUrl) {
   const rawBase = text.match(RAW_BASE_RE);
   const slug = text.match(SLUG_RE);
   if (rawBase && slug) return { kind: 'slug', slug: slug[0], rawBase: rawBase[1] };
-  const knownZip = text.match(ZIP_URL_RE);
-  if (knownZip) return { kind: 'zip', url: knownZip[0] };
+  // 直接素材对优先于 zip 兜底（与 reference 文档优先级一致）
   try {
     const pair = parsePetdexScript(text);
     if (pair) return { kind: 'pair', ...pair };
@@ -119,8 +128,21 @@ function parsePage(html, pageUrl) {
   const petJsonUrl = absolute.find((url) => /\/(?:petjson\.json|pet\.json)(?:[?#]|$)/i.test(url));
   const spriteUrl = absolute.find((url) => /\/(?:sprite|spritesheet)\.(?:webp|png)(?:[?#]|$)/i.test(url));
   if (petJsonUrl && spriteUrl) return { kind: 'pair', petJsonUrl, spriteUrl };
+  const knownZip = text.match(ZIP_URL_RE);
+  if (knownZip) return { kind: 'zip', url: knownZip[0] };
   const zip = absolute.find((url) => new URL(url).pathname.toLowerCase().endsWith('.zip'));
   if (zip) return { kind: 'zip', url: zip };
+  const installSlug = text.match(/\binstall\s+([a-z0-9][a-z0-9-]*--[a-z0-9][a-z0-9-]*)(?![a-z0-9-])/);
+  if (installSlug) return { kind: 'slug', slug: installSlug[1], rawBase: DEFAULT_RAW_BASE };
+  try {
+    const url = new URL(pageUrl);
+    const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
+    if (['codexpet.top', 'www.codexpet.top'].includes(hostname)) {
+      const detail = url.pathname.match(/^\/(?:[a-z]{2}\/)?pets\/([^/]+)\/?$/);
+      const last = detail ? decodeURIComponent(detail[1]) : '';
+      if (ANCHORED_SLUG_RE.test(last)) return { kind: 'slug', slug: last, rawBase: DEFAULT_RAW_BASE };
+    }
+  } catch {}
   throw new Error('网页里未找到宠物素材或安装入口');
 }
 
@@ -256,11 +278,27 @@ function assertSafeFetchUrl(rawUrl, { allowedHosts = null, requireHttps = false 
     throw new Error(`仅允许 HTTPS 下载地址：${rawUrl}`);
   }
   if (allowedHosts) {
-    const allowed = allowedHosts instanceof Set
-      ? allowedHosts
-      : new Set([...allowedHosts].map((host) => String(host).toLowerCase().replace(/\.$/, '')));
-    if (!allowed.has(hostname)) {
-      throw new Error(`不允许的宠物下载主机：${hostname}`);
+    const effectivePort = url.port || (url.protocol === 'https:' ? '443' : '80');
+    const matches = [...allowedHosts].some((entry) => {
+      const normalized = String(entry).trim().toLowerCase();
+      if (!normalized) return false;
+      if (normalized.includes(':')) {
+        try {
+          const allowedUrl = new URL(normalized.includes('://') ? normalized : `${url.protocol}//${normalized}`);
+          const allowedHost = allowedUrl.hostname.toLowerCase().replace(/\.$/, '');
+          const allowedPort = allowedUrl.port || (allowedUrl.protocol === 'https:' ? '443' : '80');
+          return allowedHost === hostname && allowedPort === effectivePort;
+        } catch {
+          return false;
+        }
+      }
+      const allowedHost = normalized.replace(/\.$/, '');
+      if (allowedHost !== hostname) return false;
+      if (requireHttps && effectivePort !== '443') return false;
+      return true;
+    });
+    if (!matches) {
+      throw new Error(`不允许的宠物下载主机或端口：${url.host}`);
     }
   }
   return url.href;
@@ -270,40 +308,67 @@ async function fetchBytes(url, maxBytes = 16 * 1024 * 1024, options = {}) {
   const fetchFn = options.fetchFn || globalThis.fetch;
   const maxRedirects = Number.isInteger(options.maxRedirects) ? options.maxRedirects : MAX_REDIRECTS;
   const policy = { allowedHosts: options.allowedHosts || null, requireHttps: options.requireHttps === true };
-  let currentUrl = assertSafeFetchUrl(url, policy);
-  for (let redirects = 0; ; redirects += 1) {
-    const resp = await fetchFn(currentUrl, {
-      redirect: 'manual',
-      ...(options.signal ? { signal: options.signal } : {})
-    });
-    if (resp.type === 'opaqueredirect') {
-      // 浏览器 Fetch 对 manual 重定向隐藏 Location；绝不回退到自动跟随，避免请求未校验的内网跳点。
-      await resp.body?.cancel?.().catch(() => {});
-      throw new Error(`当前浏览器环境无法校验重定向目标，已中止下载：${currentUrl}`);
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 60_000;
+  // 单 AbortController 手动桥接超时与外部 signal：兼容 Node 18（无 AbortSignal.any）
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  timer.unref?.();
+  const onExternalAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  try {
+    let currentUrl = assertSafeFetchUrl(url, policy);
+    try {
+      for (let redirects = 0; ; redirects += 1) {
+        const resp = await fetchFn(currentUrl, { redirect: 'manual', signal: controller.signal });
+        if (resp.type === 'opaqueredirect') {
+          // 浏览器 Fetch 对 manual 重定向隐藏 Location；绝不回退到自动跟随，避免请求未校验的内网跳点。
+          await resp.body?.cancel?.().catch(() => {});
+          throw new Error(`当前浏览器环境无法校验重定向目标，已中止下载：${currentUrl}`);
+        }
+        if (REDIRECT_STATUSES.has(resp.status)) {
+          await resp.body?.cancel?.().catch(() => {});
+          if (redirects >= maxRedirects) throw new Error('重定向次数过多，已中止');
+          const location = resp.headers?.get('location');
+          if (!location) throw new Error(`下载重定向缺少 Location（${resp.status}）`);
+          let nextUrl;
+          try { nextUrl = new URL(location, currentUrl).href; } catch { throw new Error('下载重定向地址无效'); }
+          currentUrl = assertSafeFetchUrl(nextUrl, policy);
+          continue;
+        }
+        if (!resp.ok) {
+          await resp.body?.cancel?.().catch(() => {});
+          throw new Error(`下载失败（${resp.status}）：${currentUrl}`);
+        }
+        // Content-Length 只做预检；实际字节必须在流式读取过程中限量。
+        const declared = Number(resp.headers?.get('content-length'));
+        if (Number.isFinite(declared) && declared > maxBytes) {
+          await resp.body?.cancel?.().catch(() => {});
+          throw new Error('文件过大，已中止');
+        }
+        if (!resp.body) {
+          const buf = await resp.arrayBuffer();
+          if (buf.byteLength > maxBytes) throw new Error('文件过大，已中止');
+          return buf;
+        }
+        return (await readStreamWithLimit(resp.body, maxBytes)).buffer;
+      }
+    } catch (error) {
+      if (timedOut) {
+        const duration = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)} 秒` : `${timeoutMs} 毫秒`;
+        throw new Error(`下载超时（${duration}）：${currentUrl}`);
+      }
+      throw error;
     }
-    if (REDIRECT_STATUSES.has(resp.status)) {
-      await resp.body?.cancel?.().catch(() => {});
-      if (redirects >= maxRedirects) throw new Error('重定向次数过多，已中止');
-      const location = resp.headers?.get('location');
-      if (!location) throw new Error(`下载重定向缺少 Location（${resp.status}）`);
-      let nextUrl;
-      try { nextUrl = new URL(location, currentUrl).href; } catch { throw new Error('下载重定向地址无效'); }
-      currentUrl = assertSafeFetchUrl(nextUrl, policy);
-      continue;
-    }
-    if (!resp.ok) throw new Error(`下载失败（${resp.status}）：${currentUrl}`);
-    // Content-Length 只做预检；实际字节必须在流式读取过程中限量。
-    const declared = Number(resp.headers?.get('content-length'));
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      await resp.body?.cancel().catch(() => {});
-      throw new Error('文件过大，已中止');
-    }
-    if (!resp.body) {
-      const buf = await resp.arrayBuffer();
-      if (buf.byteLength > maxBytes) throw new Error('文件过大，已中止');
-      return buf;
-    }
-    return (await readStreamWithLimit(resp.body, maxBytes)).buffer;
+  } finally {
+    clearTimeout(timer);
+    if (options.signal) options.signal.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -485,6 +550,7 @@ async function fetchPetData(plan, sourceUrl = '', options = {}, depth = 0) {
   let imageBytes = null;
   let source = '';
   let author = '';
+  let defaultSourceUrl = '';
 
   if (plan.kind === 'page') {
     const pageUrl = assertSafeFetchUrl(plan.url, fetchOptions);
@@ -497,6 +563,7 @@ async function fetchPetData(plan, sourceUrl = '', options = {}, depth = 0) {
     source = 'awesome-codex-pet';
     author = plan.slug.split('--', 2)[1] || '';
     const base = `${rawBase}/pets/${plan.slug}`;
+    defaultSourceUrl = `${base}/pet.json`;
     petJsonText = new TextDecoder().decode(await fetchBytes(`${base}/pet.json`, 64 * 1024, fetchOptions));
     imageBytes = new Uint8Array(await fetchBytes(`${base}/spritesheet.webp`, 16 * 1024 * 1024, fetchOptions));
   } else if (plan.kind === 'petdex') {
@@ -510,6 +577,7 @@ async function fetchPetData(plan, sourceUrl = '', options = {}, depth = 0) {
     const petJsonUrl = assertSafeFetchUrl(plan.petJsonUrl, fetchOptions);
     const spriteUrl = assertSafeFetchUrl(plan.spriteUrl, fetchOptions);
     source = new URL(petJsonUrl).hostname;
+    defaultSourceUrl = petJsonUrl;
     petJsonText = new TextDecoder().decode(await fetchBytes(petJsonUrl, 64 * 1024, fetchOptions));
     imageBytes = new Uint8Array(await fetchBytes(spriteUrl, 16 * 1024 * 1024, fetchOptions));
   } else if (plan.kind === 'zip') {
@@ -540,7 +608,9 @@ async function fetchPetData(plan, sourceUrl = '', options = {}, depth = 0) {
       name: petJson.displayName || petJson.display_name || petJson.id || petJson.pet_id || '未命名',
       author,
       source,
-      sourceUrl: sourceUrl || plan.url || source
+      sourceUrl: plan.kind === 'pair'
+        ? (defaultSourceUrl || sourceUrl || source)
+        : (sourceUrl || plan.url || defaultSourceUrl || source)
     }
   };
 }

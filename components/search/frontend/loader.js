@@ -166,9 +166,10 @@
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
   const setSidebarTab = (archived) => {
-    const label = archived ? '已完成' : '进行中';
-    const tab = [...document.querySelectorAll('aside button, aside [role="radio"], aside [role="tab"]')]
-      .find((el) => el.textContent.trim() === label);
+    const labels = archived ? ['已完成', 'Done'] : ['进行中', 'Open'];
+    const matches = (el) => labels.includes(el.textContent.trim());
+    const tab = [...document.querySelectorAll('[role="tab"], [role="radio"]')].find(matches)
+      || [...document.querySelectorAll('aside button')].find(matches);
     if (tab && tab.getAttribute('aria-checked') !== 'true' && !tab.classList.contains('active')) {
       tab.click();
     }
@@ -302,11 +303,17 @@
     renderLoadMore(container, state);
   };
 
+  const fetchWithTimeout = (url, options = {}, timeoutMs = 15000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer));
+  };
+
   const wakeService = async () => {
     const origins = [...new Set([config.controlOrigin, 'http://127.0.0.1:17894'].filter(Boolean))];
     for (const origin of origins) {
       try {
-        const res = await fetch(origin + '/wake', { headers: { 'X-Search-Token': config.token } });
+        const res = await fetchWithTimeout(origin + '/wake', { headers: { 'X-Search-Token': config.token } }, 20000);
         if (!res.ok) continue;
         const data = await res.json();
         if (!data.ok) continue;
@@ -319,10 +326,11 @@
 
   const fetchService = async (path, params, allowWake = true) => {
     const origins = [...new Set([config.origin, 'http://127.0.0.1:17893'].filter(Boolean))];
+    const timeoutMs = path === '/health' ? 8000 : 15000;
     let lastError = null;
     for (const origin of origins) {
       try {
-        const res = await fetch(origin + path + (params ? '?' + params : ''), { headers: { 'X-Search-Token': config.token } });
+        const res = await fetchWithTimeout(origin + path + (params ? '?' + params : ''), { headers: { 'X-Search-Token': config.token } }, timeoutMs);
         if (res.ok) return await res.json();
         lastError = new Error(`HTTP ${res.status}`);
       } catch (error) {
@@ -352,6 +360,7 @@
   const runSearch = async (input, results, scope, days, status, messageRole) => {
     const seq = ++requestSeq;
     activeSearch = null;
+    if (!full) return;
     const q = input.value.trim();
     if (!q) {
       results.innerHTML = '<div class="kcs-empty">输入关键词以搜索会话正文</div>';
@@ -530,6 +539,8 @@
         refreshIndex();
       } else {
         requestSeq += 1;
+        clearTimeout(timer);
+        activeSearch = null;
       }
     });
     const rightFoot = document.createElement('div');
@@ -539,6 +550,7 @@
 
     let timer = null;
     const schedule = () => {
+      if (!full) return;
       clearTimeout(timer);
       timer = setTimeout(() => runSearch(input, results, scope, days, status, messageRole), 180);
     };
@@ -549,7 +561,7 @@
       }).catch(() => {});
     };
     const input = search.querySelector('input');
-    input.addEventListener('input', schedule);
+    input.addEventListener('input', () => { if (full) schedule(); });
     if (full) {
       check.classList.add('on');
       check.setAttribute('aria-checked', 'true');

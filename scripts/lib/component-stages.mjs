@@ -110,7 +110,7 @@ export async function stagePreview({ root, destination, previewArtifact }) {
   }
   copyFile(path.join(root, 'src', 'client-app.mjs'), path.join(destination, 'client-app.mjs'));
   fs.writeFileSync(path.join(destination, 'kfp.js'), artifact.kfp);
-  fs.cpSync(artifact.wasmDir, path.join(destination, 'wasm'), { recursive: true });
+  fs.cpSync(artifact.wasmDir, path.join(destination, 'wasm'), { recursive: true, filter: (source) => !source.endsWith('.br') });
   return destination;
 }
 

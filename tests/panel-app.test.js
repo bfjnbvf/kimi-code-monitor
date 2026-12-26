@@ -594,10 +594,10 @@ test('panel-app：新会话快照延迟时不丢失先到实时事件', async ()
 
 test('panel-app：图表按变化重绘，隐藏时暂停并在恢复可见时补齐', async () => {
   const { window } = createPage();
-  let dailyTick;
+  const dailyTicks = [];
   let hidden = false;
   window.setInterval = (callback, delay) => {
-    if (delay === 20_000) dailyTick = callback;
+    if (delay === 60_000) dailyTicks.push(callback);
     return 1;
   };
   Object.defineProperty(window.document, 'hidden', { configurable: true, get: () => hidden });
@@ -607,7 +607,8 @@ test('panel-app：图表按变化重绘，隐藏时暂停并在恢复可见时�
     injectScript(window, 'dist/panel-app.js');
     await ready;
     await tick(window);
-    assert.equal(typeof dailyTick, 'function');
+    assert.ok(dailyTicks.length > 0, '60s 主心跳定时器已注册');
+    const dailyTick = () => dailyTicks.forEach((cb) => cb());
     const bars = window.document.getElementById('ksb-chart-bars');
     let renders = 0;
     const replaceChildren = bars.replaceChildren.bind(bars);

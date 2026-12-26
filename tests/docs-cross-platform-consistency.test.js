@@ -176,7 +176,9 @@ test('临时目录中单独卸载宠物会关闭并删除素材与运行副本�
     });
     assert.equal(JSON.parse(output).ok, true);
     assert.equal(fs.existsSync(pets), false, '长期宠物素材库应被删除');
-    assert.equal(fs.existsSync(path.join(app, 'kcm', 'pet')), false, '客户端宠物运行副本应被删除');
+    assert.equal(fs.existsSync(path.join(app, 'kcm', 'pet', 'active.webp')), false, '客户端宠物运行素材应被删除');
+    const closedRuntimeConfig = fs.readFileSync(path.join(app, 'kcm', 'pet', 'config.js'), 'utf8');
+    assert.ok(closedRuntimeConfig.includes('"enabled":false'), '保留的客户端宠物配置应为关闭态以通知在线页面隐藏宠物');
     assert.equal(fs.existsSync(path.join(app, 'kcm', 'loader.js')), true, '面板代码应保留');
     const installed = readInstalled(home).components;
     assert.equal(installed.pet, undefined);

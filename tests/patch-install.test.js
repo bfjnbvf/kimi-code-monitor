@@ -235,6 +235,34 @@ test('集成：安装 → 幂等重装 → 卸载全流程（本机平台）', a
   }
 });
 
+test('集成：手动卸载保留后注入的 kfp 与 kcm-search 标签', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-coexist-uninstall-'));
+  try {
+    const patchDir = await makeFakePatchDir();
+    const appRoot = path.join(work, 'app');
+    const { dist } = makeFakeApp(appRoot);
+    const env = { KIMI_CODE_HOME: work };
+
+    runInstaller(patchDir, ['--app', appRoot], env);
+    const index = path.join(dist, 'index.html');
+    const kfpTag = '<script src="/kfp/kfp.js?v=11112222"></script>';
+    const searchTag = '<script src="/kcm-search/loader.js?v=33334444"></script>';
+    const withOthers = fs
+      .readFileSync(index, 'utf8')
+      .replace('</head>', `      ${kfpTag}\n      ${searchTag}\n</head>`);
+    fs.writeFileSync(index, withOthers);
+
+    runInstaller(patchDir, ['--uninstall', '--app', appRoot], env);
+    const after = fs.readFileSync(index, 'utf8');
+    assert.ok(after.includes(kfpTag), 'kfp 标签应保留');
+    assert.ok(after.includes(searchTag), 'kcm-search 标签应保留');
+    assert.ok(!after.includes('/kcm/loader.js'), 'kcm 标签应移除');
+    assert.ok(!fs.existsSync(path.join(dist, 'index.html.bak-kcm')), '备份应清除');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test('集成：无 sessions 目录时跳过预填但安装成功', async () => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kcm-noscan-'));
   try {

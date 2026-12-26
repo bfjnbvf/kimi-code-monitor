@@ -70,7 +70,7 @@
   // 轮询：连续失败按指数退避（上限 5 分钟）。文件长期缺席时不必每 30s
   // 往控制台刷一条 404；一旦加载成功立即回到基础节奏。
   const POLL_BACKOFF_MAX_MS = 5 * 60_000;
-  const startPolling = ({ src, versionSrc = '', read, readVersion = () => '', baseMs, onState = () => {}, onPayload }) => {
+  const startPolling = ({ src, versionSrc = '', read, readVersion = () => '', baseMs, onState = () => {}, onPayload, shouldPoll = () => true }) => {
     let lastText = '';
     let lastVersion = '';
     let versioned = Boolean(versionSrc);
@@ -94,7 +94,7 @@
           arm(baseMs);
           return;
         }
-        onState('loaded');
+        const forceLoaded = onState('loaded') === true;
         // 桥未就绪时不消费内容：去重标记只在推送真正送达后才更新。
         if (!window.__kcm) { arm(baseMs); return; }
         if (versioned) {
@@ -102,7 +102,7 @@
           if (version) lastVersion = version;
         } else {
           const text = JSON.stringify(j);
-          if (!force && text === lastText) { arm(baseMs); return; }
+          if (!force && !forceLoaded && text === lastText) { arm(baseMs); return; }
           lastText = text;
         }
         onPayload(j);
@@ -117,6 +117,7 @@
       document.head.appendChild(s);
     }
     function check() {
+      if (!shouldPoll()) { arm(baseMs); return; }
       if (!versioned) { load(); return; }
       const probe = document.createElement('script');
       probe.src = versionSrc + '?t=' + Date.now();
@@ -143,6 +144,7 @@
     src: '/kcm/usage-daily.js',
     versionSrc: '/kcm/usage-daily-version.js',
     baseMs: 30_000,
+    shouldPoll: () => window.__kcmUsageScannerActive !== true,
     read: () => window.__kcmUsageDaily,
     readVersion: () => window.__kcmUsageDailyVersion,
     onState: (state) => {
@@ -189,10 +191,36 @@
 
   // 桌面宠物由 Skill 管理：长期素材库在用户目录，这里只轮询 Skill 发布到
   // 载荷目录的当前配置；只有 enabled 后宠物播放器才会加载 active.webp。
+  // 曾经成功加载的配置若随后连续读取失败 ≥3 次，推送一次关闭配置避免残留幽灵宠物，
+  // 直到下次 loaded 恢复后再重新武装。
   const petPoller = startPolling({
     src: '/kcm/pet/config.js',
     baseMs: 1_000,
     read: () => window.__kcmPetConfig,
+    onState: (() => {
+      let loadedOnce = false;
+      let errorCount = 0;
+      let fallbackPushed = false;
+      return (state) => {
+        if (state === 'loaded') {
+          // 兜底关闭后即使原配置内容未变（text 命中 lastText），也必须强制再推一次恢复配置
+          const recovered = fallbackPushed;
+          loadedOnce = true;
+          errorCount = 0;
+          fallbackPushed = false;
+          return recovered;
+        }
+        if (state !== 'error' || !loadedOnce) return;
+        errorCount += 1;
+        if (errorCount >= 3 && !fallbackPushed && window.__kcm) {
+          fallbackPushed = true;
+          window.__kcm.push({
+            v: 1, type: 'petConfig',
+            config: { enabled: false, activeId: '', scale: 100, revision: Date.now(), assetExt: 'webp' }
+          });
+        }
+      };
+    })(),
     onPayload: (config) => window.__kcm.push({ v: 1, type: 'petConfig', config })
   });
   window.addEventListener('kcm:panel-ready', () => petPoller.push(), { once: true });
@@ -207,9 +235,9 @@
   // 挂载点与 kimi-code-monitor 扩展一致：aside.side > .col 里 side-footer 之前
   let panelHost = null;
   window.__kcmMountInto = (host) => {
+    panelHost = host;
     const col = document.querySelector('aside.side > .col');
     if (!col) return false;
-    panelHost = host;
     const footer = col.querySelector('.side-footer');
     footer ? col.insertBefore(host, footer) : col.appendChild(host);
     return true;

@@ -16,8 +16,8 @@
 
 - 更新技能：`kcmctl.mjs update skill`
 - 更新面板：`kcmctl.mjs update panel`
-- 更新插件：`kcmctl.mjs update <插件ID>`（仅已安装且可更新的插件）
-- 更新全部已安装且可更新的组件：`kcmctl.mjs update --all`
+- 更新插件：`kcmctl.mjs update <插件ID>`（仅已安装且可更新的插件；本地版本高于远端时不执行降级，返回 `ok: true` 与 `ahead: true` 结果且不改动账本）
+- 更新全部已安装且可更新的组件：`kcmctl.mjs update --all`（只处理本地版本低于远端的组件；单项失败隔离，部分失败时退出码为 1，stdout 输出 `{ "ok": false, "results": [...], "failed": [...] }`，与 `repair --all` 的失败 JSON 契约一致）
 
 同时需要更新技能、面板和插件时，顺序固定为：先更新技能并重新读取新技能文档，再更新面板，最后更新插件。技能自更新先备份旧技能目录；不得只凭当前会话里已加载的旧说明执行新版组件的恢复或更新。
 

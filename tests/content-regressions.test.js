@@ -312,7 +312,7 @@ test('销毁内容脚本时通过 walkthrough cleanup 移除引导及监听', ()
 
 test('WS 重连重放：ack 后已实时处理的 step/turn 重放不再双算', () => {
   // 先捕获推进前的水位，再做 Math.max 推进
-  assert.match(wsSource, /const prevUsageSeq = lastUsageSeq;[\s\S]*?const prevTurnSeq = lastTurnSeq;[\s\S]*?lastUsageSeq = Math\.max\(lastUsageSeq, replaySeq\)/);
+  assert.match(wsSource, /const prevUsageSeq = replayBaseUsageSeq;[\s\S]*?const prevTurnSeq = lastTurnSeq;[\s\S]*?lastUsageSeq = Math\.max\(lastUsageSeq, replaySeq\)/);
   // 旧协议按游标、新协议按事件 ID，重复 step/turn 都不累计
   assert.match(wsSource, /replaySeq > prevUsageSeq\)[\s\S]*?handleStepCompleted\(replayPayload, replayAgent\)/);
   assert.match(wsSource, /completedTurnIds\.has\(turnKey\)[\s\S]*?pushReplayedTurnDuration\(replayPayload\)/);

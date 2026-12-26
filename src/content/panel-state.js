@@ -244,26 +244,57 @@ export function quotaPollingWanted() {
   return quotaVisible || balanceVisible || petBalanceVisible;
 }
 
+function sampleTimingFields(payload, outputTokens) {
+  const timing = payload.llmTiming && typeof payload.llmTiming === 'object' ? payload.llmTiming : payload;
+  const streamDuration = payload.llmStreamDurationMs ?? timing.llmStreamDurationMs;
+  const speed = decodeSpeed(outputTokens, streamDuration);
+  const rawTtft = Number(payload.llmFirstTokenLatencyMs ?? timing.llmFirstTokenLatencyMs);
+  const ttft = Number.isFinite(rawTtft) && rawTtft > 0 ? rawTtft : null;
+  const outMs = Number.isFinite(Number(streamDuration)) ? Number(streamDuration) : null;
+  return { speed, ttft, outMs };
+}
+
 // 记录本步样本（折线图数据源，实时与重放共用）；速度/命中率/TTFT 无法计算时为 null
 export function pushStepSample(payload, agentId = 'main') {
   const usage = normalizeUsage(payload.usage || payload.token_usage);
-  const timing = payload.llmTiming && typeof payload.llmTiming === 'object' ? payload.llmTiming : payload;
-  const streamDuration = payload.llmStreamDurationMs ?? timing.llmStreamDurationMs;
-  const speed = decodeSpeed(usage.outputTokens, streamDuration);
-  const rawTtft = Number(payload.llmFirstTokenLatencyMs ?? timing.llmFirstTokenLatencyMs);
-  const ttft = Number.isFinite(rawTtft) && rawTtft > 0 ? rawTtft : null;
+  const { speed, ttft, outMs } = sampleTimingFields(payload, usage.outputTokens);
   const stepInput = totalInputTokens(usage);
   panel.sessionSamples.push({
     agentId,
     stepId: payload.stepId || payload.uuid || '',
+    turnId: payload.turnId || '',
+    ordinal: Number.isFinite(Number(payload.ordinal)) ? Number(payload.ordinal) : null,
     input: stepInput,
     output: usage.outputTokens,
     cachePct: stepInput > 0 ? (usage.cacheReadTokens / stepInput) * 100 : null,
     speed,
     ttft,
-    outMs: Number.isFinite(Number(streamDuration)) ? Number(streamDuration) : null
+    outMs
   });
   if (panel.sessionSamples.length > SESSION_SAMPLE_LIMIT) panel.sessionSamples.shift();
+}
+
+/** 迟到计时只回填已存在样本的速度/TTFT/流式耗时，不新增样本也不改任何 token 计数 */
+export function updateStepSampleTiming(payload, agentId = 'main') {
+  const stepId = payload?.stepId || payload?.uuid || '';
+  if (!stepId) return false;
+  let sample = null;
+  for (let i = panel.sessionSamples.length - 1; i >= 0; i -= 1) {
+    const candidate = panel.sessionSamples[i];
+    if (candidate.stepId === stepId && (candidate.agentId || 'main') === agentId) {
+      sample = candidate;
+      break;
+    }
+  }
+  if (!sample) return false;
+  const { speed, ttft, outMs } = sampleTimingFields(payload, sample.output);
+  if (speed === null && ttft === null && outMs === null) return false;
+  if (speed !== null || outMs !== null) {
+    if (outMs !== null) sample.outMs = outMs;
+    if (speed !== null) sample.speed = speed;
+  }
+  if (ttft !== null) sample.ttft = ttft;
+  return true;
 }
 
 // 重放的轮次结束：只记耗时样本与轮末标记，不播 Stars、不动状态

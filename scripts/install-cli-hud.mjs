@@ -148,20 +148,53 @@ export function kimiVersionCommand(kimi, { platform = process.platform, env = pr
   return { file: kimi, args: ['--version'] };
 }
 
+function writeFileAtomic(file, data, options = {}) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+  try {
+    fs.writeFileSync(temp, data, options);
+    fs.renameSync(temp, file);
+  } catch (error) {
+    try { fs.rmSync(temp, { force: true }); } catch {}
+    throw error;
+  }
+}
+
+function modeOf(file) {
+  return fs.existsSync(file) ? (fs.statSync(file).mode & 0o777) : null;
+}
+
+function readReceipt(file) {
+  if (!fs.existsSync(file)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    throw new Error(`HUD install receipt is corrupt JSON: ${file}. Inspect or move it aside before retrying; no config was changed.`);
+  }
+  if (parsed !== null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
+    throw new Error(`HUD install receipt has invalid format: ${file}. Inspect or move it aside before retrying.`);
+  }
+  return parsed;
+}
+
 export async function install({ home, kimi = 'kimi', width = 120, uninstall = false, modules = '', order = '', platform = process.platform, env = process.env, exists = fs.existsSync }) {
   const root = path.resolve(home);
   const config = path.join(root, 'tui.toml');
   const installRoot = path.join(root, 'hud', 'kimi-code-monitor');
   const receiptFile = path.join(installRoot, 'current.json');
   const before = fs.existsSync(config) ? fs.readFileSync(config, 'utf8') : '';
-  let previous = fs.existsSync(receiptFile) ? JSON.parse(fs.readFileSync(receiptFile, 'utf8')) : null;
+  const previous = readReceipt(receiptFile);
+  const configMode = modeOf(config);
   const stamp = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`;
   if (uninstall) {
     if (!previous || previous.uninstalled) throw new Error('No active Kimi HUD installation found.');
     const after = restore(before, previous);
-    fs.copyFileSync(config, path.join(installRoot, `tui-before-uninstall-${stamp}.toml`));
-    fs.writeFileSync(config, after);
-    fs.writeFileSync(receiptFile, JSON.stringify({ ...previous, uninstalled: true }, null, 2));
+    const uninstallBackup = path.join(installRoot, `tui-before-uninstall-${stamp}.toml`);
+    fs.copyFileSync(config, uninstallBackup);
+    if (configMode !== null) fs.chmodSync(uninstallBackup, configMode);
+    writeFileAtomic(config, after, configMode !== null ? { mode: configMode } : {});
+    writeFileAtomic(receiptFile, JSON.stringify({ ...previous, uninstalled: true }, null, 2));
     return { uninstalled: true, config, retainedFiles: installRoot };
   }
   if (Number(process.versions.node.split('.')[0]) < 20) throw new Error('Node.js 20+ required.');
@@ -170,9 +203,10 @@ export async function install({ home, kimi = 'kimi', width = 120, uninstall = fa
     encoding: 'utf8', timeout: 30000, windowsHide: true, ...launcher.options,
   }).trim();
   if (!compatibleVersion(version)) throw new Error(`Kimi Code >= 2.2.0 stable required; found ${version}`);
-  if (previous?.uninstalled) previous = null;
+  let activePrevious = previous;
+  if (activePrevious?.uninstalled) activePrevious = null;
   // Validate prior ownership before allocating a new release or touching config.
-  if (previous) restore(before, previous);
+  if (activePrevious) restore(before, activePrevious);
   sectionInfo(before);
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const runtime = { kind: 'node', executable: process.execPath, version: process.versions.node };
@@ -189,17 +223,22 @@ export async function install({ home, kimi = 'kimi', width = 120, uninstall = fa
   const elapsedMs = await probe(command);
   const next = configure(before, command);
   const backup = path.join(installRoot, `tui-before-install-${stamp}.toml`);
-  fs.writeFileSync(backup, before, { flag: 'wx' });
+  if (configMode !== null) {
+    fs.copyFileSync(config, backup, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(backup, configMode);
+  } else {
+    fs.writeFileSync(backup, before, { flag: 'wx', mode: 0o600 });
+  }
   // 更新保留最初设置。 / Keep the pre-install setting across repeated updates.
   const receipt = { schema: 1, installedAt: new Date().toISOString(), kimiVersion: version, runtime, command,
-    line: next.line, originalLine: previous ? previous.originalLine : next.originalLine,
-    createdSection: previous ? previous.createdSection : next.createdSection, config, backup, release, elapsedMs };
+    line: next.line, originalLine: activePrevious ? activePrevious.originalLine : next.originalLine,
+    createdSection: activePrevious ? activePrevious.createdSection : next.createdSection, config, backup, release, elapsedMs };
   const current = fs.existsSync(config) ? fs.readFileSync(config, 'utf8') : '';
   if (current !== before) throw new Error('tui.toml changed during installation; no config was written. Retry.');
   // Save a recovery receipt before enabling the command; no old files are deleted.
-  fs.writeFileSync(path.join(release, 'install-receipt.json'), JSON.stringify(receipt, null, 2));
-  fs.writeFileSync(config, next.text);
-  fs.writeFileSync(receiptFile, JSON.stringify(receipt, null, 2));
+  writeFileAtomic(path.join(release, 'install-receipt.json'), JSON.stringify(receipt, null, 2));
+  writeFileAtomic(config, next.text, configMode !== null ? { mode: configMode } : { mode: 0o600 });
+  writeFileAtomic(receiptFile, JSON.stringify(receipt, null, 2), { mode: 0o600 });
   return receipt;
 }
 

@@ -143,11 +143,24 @@ async function restoreSessionFromScan(targetSessionId, stale) {
 export async function refreshSessionSeedFromScan() {
   if (deps.isDisposed() || !allowSensitiveLocalData() || !currentSessionId || panel.petTurnActive) return;
   if (PET_ANSWER_STATUSES.includes(metrics.agentStatus)) return;
-  // await 期间可能已切换会话，旧会话的 seed 不能覆盖新会话面板
+  // await 期间可能已切换会话或收到实时 token，旧会话/旧底数的 seed 不能覆盖面板
   const sid = currentSessionId;
+  const beforeTokens = {
+    inputTokens: metrics.inputTokens,
+    outputTokens: metrics.outputTokens,
+    cacheReadTokens: metrics.cacheReadTokens,
+    cacheCreationTokens: metrics.cacheCreationTokens
+  };
   try {
     const seed = await readSessionSeed(sid);
     if (!seed || sid !== currentSessionId) return;
+    if (deps.isDisposed() || panel.petTurnActive || PET_ANSWER_STATUSES.includes(metrics.agentStatus)) return;
+    if (
+      metrics.inputTokens !== beforeTokens.inputTokens ||
+      metrics.outputTokens !== beforeTokens.outputTokens ||
+      metrics.cacheReadTokens !== beforeTokens.cacheReadTokens ||
+      metrics.cacheCreationTokens !== beforeTokens.cacheCreationTokens
+    ) return;
     applySessionSeed(seed);
     renderAll();
   } catch (error) {

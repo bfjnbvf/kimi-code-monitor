@@ -21,7 +21,7 @@
     "release:checksums": "node scripts/update-sha256sums.mjs --all",
     "release:verify": "node scripts/update-sha256sums.mjs --check",
     "lint": "eslint src/",
-    "test": "node scripts/build.mjs && node scripts/build-cli-hud.mjs && node --test",
+    "test": "node scripts/build.mjs && node scripts/build-cli-hud.mjs && node --test --test-force-exit",
     "pack:patch": "node scripts/build-patch.mjs"
   },
   "devDependencies": {

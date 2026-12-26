@@ -136,4 +136,9 @@ npm run announce -- --publish
 以下代码负责把 3.x 已安装面板/宠物的版本、开关和长期素材迁移进 `installed.json`，**不要在第一批桥接字段删除时顺手删掉**，等确认晚迁移用户也已进入 4.x 后再评估（删除前逐段核对引用与测试覆盖）：
 - `skill/scripts/kcmctl.mjs` 中标注「一次性兼容代码」的旧迁移段：`migrateV1Installed`、`detectLegacyPet`、`migrateInstalled` 的无 `installed.json` 扫描与 `schemaVersion === 1` 分支，以及 `LEGACY_PET_VERSION`（约 32 行）、`temporaryAdapter`（约 553 行）、`acquireAdapterDir` 的临时适配器下载兜底包装（约 573–578 行）、`repair` 在适配器缓存缺失时转 `updateComponent` 的兼容分支（约 603–608 行）。
 - **初始化陷阱**：`migrateInstalled` 的「无 `installed.json`」分支目前同时承担首次写入默认 `skill` 登记的作用；删除该兼容分支时**必须保留最小的新装初始化逻辑**（确保新装用户在还没有 `installed.json` 时也能得到正确的 `skill` 登记项），不能整段裸删。
+- 技能文档中的迁移引导（清理 `kcmctl.mjs migrate` 后同步删除或改写，否则文档会指向已删命令）：
+  - `skill/SKILL.md` 第 28 行附近「旧版技能首次切换到组件管理时，先按 `references/install.md` 的迁移步骤运行 `kcmctl.mjs migrate`」一句；
+  - `skill/references/install.md` 的「首次切换到组件管理」整节（含 `kcmctl.mjs migrate` 命令示例）；
+  - `skill/references/update.md` 的「首次切换到组件管理」整节（首次运行 `migrate` 的说明与示例）；
+  - `tests/components.test.js` 等测试中对 `migrate` 命令及上述文档段落的断言（清理前先 grep `migrate` 核对）。
 - 清理完成后同步更新本文件与 `docs/COMPONENTS.md` 中的迁移说明。

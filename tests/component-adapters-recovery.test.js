@@ -649,7 +649,7 @@ test('未升级的正常安装卸载：先卸预览再卸面板逐字节还原�
   assert.ok(!fs.existsSync(`${second.index}.bak-kfp`));
 });
 
-test('宠物卸载删除素材与运行副本；客户端升级后面板缺失时卸载面板仍先完成宠物清理', (t) => {
+test('宠物卸载删除素材库并清除运行素材写入关闭配置；客户端升级后面板缺失时卸载面板仍先完成宠物清理', (t) => {
   const work = makeWork(t);
   const home = path.join(work, 'home');
   const { app, dist, index } = makeClient(path.join(work, 'client'));
@@ -687,7 +687,11 @@ test('宠物卸载删除素材与运行副本；客户端升级后面板缺失�
 
   runCtl(home, source, registry, ['uninstall', 'pet', '--app', app, '--json']);
   assert.ok(!fs.existsSync(path.join(home, 'kcm', 'pets')), '卸载宠物必须删除已下载素材库');
-  assert.ok(!fs.existsSync(path.join(dist, 'kcm', 'pet')), '卸载宠物必须删除运行副本');
+  assert.ok(!fs.existsSync(path.join(dist, 'kcm', 'pet', 'active.webp')), '卸载宠物必须删除运行素材');
+  assert.match(fs.readFileSync(path.join(dist, 'kcm', 'pet', 'config.js'), 'utf8'), /"enabled":false/, '卸载宠物必须写入关闭配置让在线宠物消失');
+  const afterPetUninstall = runAdapter(path.join(source, 'pet', 'adapter.mjs'), 'status', { app, home });
+  assert.deepEqual(afterPetUninstall.status, 'not-installed');
+  assert.equal(afterPetUninstall.enabled, false);
   assert.ok(fs.existsSync(path.join(dist, 'kcm', 'loader.js')), '单独卸载宠物保留面板代码');
   assert.ok(fs.readFileSync(index, 'utf8').includes('/kcm/loader.js'));
 
@@ -734,7 +738,8 @@ test('直接交互式 CLI 卸载需要显式确认：拒绝时保留素材，确
   const accepted = runPty('y\\n');
   assert.equal(accepted.status, 0, accepted.output);
   assert.ok(!fs.existsSync(petHome));
-  assert.ok(!fs.existsSync(path.join(dist, 'kcm', 'pet')));
+  assert.ok(!fs.existsSync(path.join(dist, 'kcm', 'pet', 'active.webp')));
+  assert.match(fs.readFileSync(path.join(dist, 'kcm', 'pet', 'config.js'), 'utf8'), /"enabled":false/);
 
   makePetLibrary(home);
   const forced = runAdapter(adapter, 'uninstall', { app, home, extra: ['--yes'] });

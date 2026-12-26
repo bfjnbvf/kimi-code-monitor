@@ -13,6 +13,7 @@ const SESSIONS_DIR = `${HOME_DIR}/sessions`;
 const virtualFiles = new Map(); // absPath -> { bytes: Uint8Array, mtime: number }
 let serverDown = false;
 const counters = { meta: 0, browse: 0, head: 0, get: 0, getBytes: 0, wrongAuth: 0 };
+const ranges = [];
 let metaOmitsHomeDir = false;
 const storageData = new Map();
 
@@ -20,6 +21,7 @@ globalThis.indexedDB = createIndexedDBMock();
 
 function resetCounters() {
   for (const key of Object.keys(counters)) counters[key] = 0;
+  ranges.length = 0;
 }
 
 function encodeLine(obj) {
@@ -92,6 +94,7 @@ async function fakeLocalFetch(rawUrl, init = {}) {
       const slice = record.bytes.subarray(start, end + 1);
       counters.get += 1;
       counters.getBytes += slice.byteLength;
+      ranges.push({ start, bytes: slice.byteLength });
       return new Response(slice, { status: 206, headers: { ...headers, 'content-range': `bytes ${start}-${end}/${record.bytes.byteLength}` } });
     }
     counters.get += 1;
@@ -195,8 +198,11 @@ test('本地服务直读：token 加密落盘、状态自动连接、增量只�
   const third = await refreshCliUsage({ force: true });
   assert.equal(third.ok, true);
   assert.equal(third.changedFiles, 1);
-  assert.ok(counters.getBytes <= appended.byteLength + 64, `增量读取字节应接近追加量，实际下载 ${counters.getBytes}`);
-  assert.ok(wireABefore > counters.getBytes, '不应整文件重下');
+  // 除一次 ≤4KB 头哈希校验读取外，尾部续扫只按旧偏移拉取追加字节，绝不整文件重下
+  const tailRanges = ranges.filter((r) => r.start > 0);
+  assert.deepEqual(tailRanges, [{ start: wireABefore, bytes: appended.byteLength }], '尾部 Range 起点为旧 offset 且只含新增字节');
+  assert.equal(ranges.length - tailRanges.length, 1, '追加前仅多发一次头部一致性哈希读取');
+  assert.ok(ranges.find((r) => r.start === 0)?.bytes <= 4096, '头部哈希读取不超过 4KB');
   assert.equal(storageData.get('kimiCliUsageDaily')[dayKey].output, 175);
 });
 

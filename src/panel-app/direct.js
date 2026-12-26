@@ -16,6 +16,7 @@
 
 import { createKapContext } from './kap.js';
 import { refreshDailyChart } from './bridge.js';
+import { createIncrementalUsageScanner } from './incremental-usage.js';
 import { createProtocol3Transcript, serverProtocolVersion, transcriptEvents } from '../transcript.js';
 
 export { normalizeKapOrigin } from './kap.js';
@@ -27,8 +28,6 @@ const ACTIVITY_TTL_MS = 20_000;
 const STATUS_TICK_MS = 2_000;
 const QUOTA_INTERVAL_MS = 60_000;
 const FOCUS_POLL_MS = 1_000;
-// 按天积累的图表重绘节奏（无看门狗文件时图表全靠页内积累）
-const DAILY_TICK_MS = 20_000;
 const PROTOCOL_PROBE_MS = 500;
 const PROTOCOL_WATCHDOG_MS = 10_000;
 
@@ -99,7 +98,6 @@ export function startDirectMode() {
     }
   }
   pollQuota();
-  setInterval(pollQuota, QUOTA_INTERVAL_MS);
 
   /* ---------- 外部账户：直连客户端自己配的 provider ---------- */
   // 账户来源就是客户端自己的 provider 配置（~/.kimi-code/config.toml），
@@ -188,6 +186,7 @@ export function startDirectMode() {
   /* ---------- 会话焦点：读 SPA 路由（注入版独有，精确跟随） ---------- */
 
   let focusedSid = '';
+  let usageScanner = null;
   let lastActiveAt = 0;
   let lastStatus = '';
 
@@ -220,6 +219,7 @@ export function startDirectMode() {
   async function applyFocus(sid) {
     const generation = ++focusGeneration;
     focusedSid = sid;
+    usageScanner?.requestFocusRefresh(sid);
     protocol3Transcript = createProtocol3Transcript();
     debug({ focusedSid: sid, kapOrigin: kapOrigin() || '未知' });
     push({ v: 1, type: 'session', sid });
@@ -262,17 +262,60 @@ export function startDirectMode() {
     applyFocus(sid);
     wsSubscribe([sid]);
   }
+  // 长期统计：页内直接经 kap fs 接口增量扫 wire.jsonl（daily 与 hourly 同源）。
+  // 刷新节奏与额度统一为同一个 60s 主心跳；一轮主代理结束后 2s 去抖补扫一次；
+  // 静态 usage-daily.js 在增量首次出结果前兜底，扫描全局 auth 或连续无产出异常回退时重新接管（bridge 内切换）。
+  usageScanner = createIncrementalUsageScanner({
+    kapOrigin,
+    getFocusedSid: () => focusedSid,
+    onResult: (result) => {
+      push({
+        v: 1,
+        type: 'usageDaily',
+        source: 'incremental',
+        daily: result.daily,
+        hourly: result.hourly,
+        sessions: result.sessions,
+        secondaryModel: result.secondaryModel,
+        connected: true
+      });
+    },
+    onState: (state) => {
+      const label = state.status === 'ok'
+        ? `增量正常(${state.detail})`
+        : state.status === 'scanning'
+          ? '增量扫描中'
+          : state.status === 'auth'
+            ? '增量待授权'
+            : `增量重试(${String(state.detail || '').slice(0, 24)})`;
+      debug({ usageScan: label });
+      push({
+        v: 1,
+        type: 'usageScannerState',
+        status: state.status,
+        detail: state.detail || '',
+        partial: state.partial === true
+      });
+    }
+  });
+  usageScanner.start();
+
+  // 统一的 60s 慢数据心跳：额度与本地增量统计同一拍触发，顺带在整点后滚动 24h 窗口
+  setInterval(() => {
+    pollQuota();
+    void usageScanner.heartbeat();
+    if (!document.hidden) refreshDailyChart();
+  }, QUOTA_INTERVAL_MS);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      refreshDailyChart();
+      void usageScanner.heartbeat({ force: true });
+    }
+  });
+
   pollFocus();
   setInterval(pollFocus, FOCUS_POLL_MS);
-
-  // 长期统计：仅在页面可见时检查变化；数据版本与当前小时都没变时桥层直接跳过。
-  // 隐藏期间的页内积累会推进版本，重新可见时补一次合并重绘。
-  const refreshVisibleDailyChart = () => { if (!document.hidden) refreshDailyChart(); };
-  setTimeout(refreshVisibleDailyChart, 3_000);
-  setInterval(refreshVisibleDailyChart, DAILY_TICK_MS);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refreshDailyChart();
-  });
 
   /* ---------- 整体状态：活跃度模型（详见 KapClient 同口径注释） ---------- */
 
@@ -416,10 +459,14 @@ export function startDirectMode() {
     }
     const replayHistory = replayingHistory || (protocolVersion !== 3 && initialHistoryReplay);
     const seq = Number(m.seq);
-    if (!m.kcmTranscript && Number.isFinite(seq) && m.volatile !== true) {
+    if (Number.isFinite(seq) && m.volatile !== true) {
       focusedSeq = Math.max(focusedSeq, seq);
     }
     const replay = replayingHistory || (protocolVersion !== 3 && awaitingAck);
+    const turnAgent = m.agent_id || m.payload?.agent_id || 'main';
+    if (!replay && (m.type === 'turn.ended' || m.type === 'turn.completed') && turnAgent === 'main') {
+      usageScanner?.scheduleAfterTurn();
+    }
     push({
       v: 1,
       type: 'event',
@@ -431,6 +478,7 @@ export function startDirectMode() {
 
   function handleServer(m) {
     const eventSid = m.session_id || m.payload?.session_id;
+    if (eventSid) usageScanner?.noteSessionActivity(eventSid);
     if (eventSid && eventSid !== focusedSid) return;
     if (m.type === 'server_hello') {
       clearProtocolTimers();

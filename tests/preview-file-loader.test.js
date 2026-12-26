@@ -171,6 +171,41 @@ test('会话工作区外的绝对路径回退到全局接口', async () => {
   }
 });
 
+test('fs:read base64 非截断分支在解码前按预估字节数拦截超限内容', async () => {
+  const payloadBytes = new Uint8Array(10 * 1024 * 1024 + 128);
+  payloadBytes[0] = 42;
+  const base64Content = Buffer.from(payloadBytes).toString('base64');
+  let readCalls = 0;
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    if (url.includes('/fs:list')) {
+      return new Response(JSON.stringify({ items: [] }), { headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/fs:read')) {
+      readCalls += 1;
+      return new Response(JSON.stringify({ content: base64Content, encoding: 'base64' }), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error(`unexpected fetch: ${url} ${init.method ?? 'GET'}`);
+  };
+  const { module, cleanup } = await loadPreviewModule(fetchImpl);
+  try {
+    const filePath = '/workspace/inline-large.docx';
+    await assert.rejects(
+      module.loadBytes(filePath),
+      (error) => error instanceof module.DocumentSizeError && error.requiresConfirmation && error.size === payloadBytes.byteLength,
+    );
+    assert.equal(readCalls, 1);
+    module.confirmLargeFile(filePath);
+    const loaded = await module.loadBytes(filePath);
+    assert.equal(loaded.byteLength, payloadBytes.byteLength);
+    assert.equal(loaded[0], 42);
+  } finally {
+    cleanup();
+  }
+});
+
 test('媒体使用下载端点流式播放，不请求完整 Blob', async () => {
   const calls = [];
   const fetchImpl = async (input) => {
@@ -188,6 +223,118 @@ test('媒体使用下载端点流式播放，不请求完整 Blob', async () => 
     assert.equal(url.startsWith('blob:'), false);
     assert.equal(url.includes('Bearer'), false);
     assert.equal(calls.filter((call) => call.includes(':download')).length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function textResponse(text) {
+  return new Response(JSON.stringify({ content: text }), {
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+}
+
+test('会话切换 clearFileCache 后，旧会话在途 loadBytes/refreshBytes 不得写回缓存', async () => {
+  const pending = [];
+  const fetchImpl = (input, init = {}) => {
+    const url = String(input);
+    if (url.includes('/fs:list')) {
+      return Promise.resolve(new Response(JSON.stringify({ items: [] }), { headers: { 'content-type': 'application/json' } }));
+    }
+    if (url.includes('/fs:read')) {
+      const d = deferred();
+      pending.push({ url, body: JSON.parse(init.body), d });
+      return d.promise;
+    }
+    return Promise.reject(new Error(`unexpected fetch: ${url}`));
+  };
+  const { module, window, cleanup } = await loadPreviewModule(fetchImpl);
+  const decode = (bytes) => new TextDecoder().decode(bytes);
+  try {
+    const oldLoad = module.loadBytes('/workspace/shared.docx');
+    const oldRefresh = module.refreshBytes('/workspace/other.docx');
+    await flushMicrotasks();
+    assert.equal(pending.length, 2);
+
+    window.history.pushState({}, '', '/sessions/session_two');
+    await window.fetch('http://127.0.0.1:58627/api/v1/sessions/session_two/fs:list');
+
+    const bLoad = module.loadBytes('/workspace/shared.docx');
+    await flushMicrotasks();
+    assert.equal(pending.length, 3);
+    pending[2].d.resolve(textResponse('SESSION_B_CONTENT'));
+    await bLoad;
+    assert.equal(decode(module.getCachedBytes('/workspace/shared.docx')), 'SESSION_B_CONTENT');
+
+    pending[0].d.resolve(textResponse('SESSION_A_SECRET'));
+    pending[1].d.resolve(textResponse('SESSION_A_OTHER'));
+    await Promise.all([oldLoad, oldRefresh]);
+
+    assert.equal(decode(module.getCachedBytes('/workspace/shared.docx')), 'SESSION_B_CONTENT', '旧会话 loadBytes 不得覆盖新会话已缓存内容');
+    assert.equal(module.getCachedBytes('/workspace/other.docx'), undefined, '旧会话 refreshBytes 不得写回已清空缓存');
+  } finally {
+    cleanup();
+  }
+});
+
+test('并发 loadBytes 慢 V1 与 refreshBytes 快 V2 乱序完成时保留新字节 V2', async () => {
+  const pending = [];
+  const fetchImpl = (input, init = {}) => {
+    const url = String(input);
+    if (url.includes('/fs:list')) {
+      return Promise.resolve(new Response(JSON.stringify({ items: [] }), { headers: { 'content-type': 'application/json' } }));
+    }
+    if (url.includes('/fs:read')) {
+      const d = deferred();
+      pending.push({ url, body: JSON.parse(init.body), init, d });
+      return d.promise;
+    }
+    if (url.includes(':download')) {
+      const d = deferred();
+      pending.push({ url, init, d });
+      return d.promise;
+    }
+    return Promise.reject(new Error(`unexpected fetch: ${url}`));
+  };
+  const { module, cleanup } = await loadPreviewModule(fetchImpl);
+  const decode = (bytes) => new TextDecoder().decode(bytes);
+  try {
+    const slowV1 = module.loadBytes('/workspace/race.docx');
+    const fastV2 = module.refreshBytes('/workspace/race.docx');
+    await flushMicrotasks();
+    assert.equal(pending.length, 2);
+
+    pending[1].d.resolve(textResponse('VERSION_2'));
+    await fastV2;
+    assert.equal(decode(module.getCachedBytes('/workspace/race.docx')), 'VERSION_2');
+
+    pending[0].d.resolve(textResponse('VERSION_1'));
+    await slowV1;
+    assert.equal(decode(module.getCachedBytes('/workspace/race.docx')), 'VERSION_2', '慢完成的旧 loadBytes 不得覆盖新 refreshBytes 缓存');
+
+    const truncatedLoad = module.loadBytes('/workspace/trunc-race.docx');
+    await flushMicrotasks();
+    pending[2].d.resolve(new Response(JSON.stringify({ truncated: true }), { headers: { 'content-type': 'application/json' } }));
+    await flushMicrotasks();
+    assert.ok(pending[3], 'truncated 分支应发起 :download 请求');
+    const fastRefresh = module.refreshBytes('/workspace/trunc-race.docx');
+    await flushMicrotasks();
+    pending[4].d.resolve(textResponse('REFRESH_AFTER_TRUNC'));
+    await fastRefresh;
+    pending[3].d.resolve(new Response(new Uint8Array(Buffer.from('OLD_DOWNLOAD')), { headers: { 'content-length': '12' } }));
+    await truncatedLoad;
+    assert.equal(decode(module.getCachedBytes('/workspace/trunc-race.docx')), 'REFRESH_AFTER_TRUNC', '旧 downloadFullBytes 完成不得覆盖新 refreshBytes 缓存');
   } finally {
     cleanup();
   }

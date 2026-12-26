@@ -199,13 +199,21 @@ function showStatusError(container: HTMLElement, message: string, retry?: () => 
   container.appendChild(status);
 }
 
-function showDocumentSizePrompt(state: RenderedState, error: DocumentSizeError, panel: HTMLElement) {
+function showDocumentSizePrompt(
+  state: RenderedState,
+  error: DocumentSizeError,
+  panel?: HTMLElement,
+  container: HTMLElement = state.host,
+  onConfirm?: () => void,
+) {
   const size = `${(error.size / (1024 * 1024)).toFixed(1)} MB`;
   const status = document.createElement("div");
   status.className = "kfp-status";
   status.dataset.kind = "error";
   const text = document.createElement("span");
-  text.textContent = t(error.requiresConfirmation ? "largeDocumentConfirm" : "largeDocumentBlocked", { size });
+  text.textContent = error.archiveLimit
+    ? t("archiveLimitBlocked")
+    : t(error.requiresConfirmation ? "largeDocumentConfirm" : "largeDocumentBlocked", { size });
   status.appendChild(text);
   if (error.requiresConfirmation) {
     const preview = document.createElement("button");
@@ -213,8 +221,12 @@ function showDocumentSizePrompt(state: RenderedState, error: DocumentSizeError, 
     preview.className = "kfp-retry";
     preview.textContent = t("previewAnyway");
     preview.addEventListener("click", () => {
-      confirmLargeFile(state.filePath);
-      retryPanel(panel, state.filePath, state.kind);
+      if (onConfirm) {
+        onConfirm();
+      } else {
+        confirmLargeFile(state.filePath);
+        if (panel) retryPanel(panel, state.filePath, state.kind);
+      }
     });
     status.appendChild(preview);
   }
@@ -228,7 +240,7 @@ function showDocumentSizePrompt(state: RenderedState, error: DocumentSizeError, 
     });
   });
   status.appendChild(open);
-  state.host.replaceChildren(status);
+  container.replaceChildren(status);
 }
 
 function showToast(state: RenderedState, message: string) {
@@ -333,9 +345,16 @@ async function runDiff(state: RenderedState, baseBytes: Uint8Array, baseTime: nu
   } catch (error) {
     if (state.renderSeq !== seq || !content.isConnected) return;
     state.diffResult = undefined;
-    showStatusError(content, t("diffFailed", { msg: errorMessage(error) }), () => {
-      void runDiff(state, baseBytes, baseTime, baseLabel);
-    });
+    if (error instanceof DocumentSizeError) {
+      showDocumentSizePrompt(state, error, undefined, content, () => {
+        confirmLargeFile(state.filePath);
+        void runDiff(state, baseBytes, baseTime, baseLabel);
+      });
+    } else {
+      showStatusError(content, t("diffFailed", { msg: errorMessage(error) }), () => {
+        void runDiff(state, baseBytes, baseTime, baseLabel);
+      });
+    }
     state.dock?.setState({ diffActive: false });
   }
 }
@@ -369,6 +388,7 @@ function pickLocalFile(state: RenderedState) {
       const file = input.files?.[0];
       try {
         if (file) {
+          assertDocumentPreviewAllowed(file.size, state.filePath, true);
           const bytes = new Uint8Array(await file.arrayBuffer());
           assertDocumentPreviewAllowed(bytes.byteLength, state.filePath, true);
           await runDiff(state, bytes, file.lastModified || Date.now(), file.name);
@@ -528,6 +548,26 @@ function setupDock(state: RenderedState, panel: HTMLElement) {
       e.preventDefault();
       e.stopPropagation();
       const href = anchor.getAttribute("href") ?? "";
+      if (href.startsWith("#")) {
+        const rawId = href.slice(1);
+        let targetId = rawId;
+        try {
+          targetId = decodeURIComponent(rawId);
+        } catch {
+          // keep raw fragment when not URI-encoded
+        }
+        if (targetId) {
+          const findById = (root: ParentNode): HTMLElement | null => {
+            for (const el of Array.from(root.querySelectorAll<HTMLElement>("[id]"))) {
+              if (el.getAttribute("id") === targetId) return el;
+            }
+            return null;
+          };
+          const target = findById(state.host.querySelector(".kfp-content") ?? state.host) ?? findById(state.host);
+          (target as (HTMLElement & { scrollIntoView?: (options?: ScrollIntoViewOptions) => void }) | null)?.scrollIntoView?.({ block: "center" });
+        }
+        return;
+      }
       if (/^(https?:|mailto:)/i.test(href)) {
         window.open(href, "_blank", "noopener,noreferrer");
       }

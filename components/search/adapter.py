@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -111,6 +112,7 @@ def install_component(app):
 
 def disable_component(app):
     _, dist = app_and_dist(app)
+    core.remove_hook()
     index = dist / "index.html"
     if index.is_file():
         html = index.read_text(encoding="utf-8")
@@ -118,7 +120,6 @@ def disable_component(app):
         if stripped != html:
             core.atomic_write(index, stripped)
     core.stop_services()
-    core.remove_hook()
     return status(app)
 
 
@@ -164,9 +165,21 @@ def snapshot(app, directory):
             shutil.copytree(source, destination, symlinks=False)
         else:
             shutil.copy2(source, destination)
+    hook_block_text = core.read_hook_block_text()
+    config_existed = core.CONFIG_TOML.is_file()
+    orig_config = target / "config.toml.orig"
+    remove_path(orig_config)
+    if config_existed:
+        shutil.copy2(core.CONFIG_TOML, orig_config)
     temporary = target / f".snapshot-{os.getpid()}.json"
     temporary.write_text(
-        json.dumps({"version": SNAPSHOT_VERSION, "component": "search", "targets": targets}, ensure_ascii=False, indent=2) + "\n",
+        json.dumps({
+            "version": SNAPSHOT_VERSION,
+            "component": "search",
+            "targets": targets,
+            "hookBlock": hook_block_text,
+            "config_existed": config_existed,
+        }, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     os.replace(temporary, meta_file)
@@ -211,20 +224,95 @@ def restore_path(source, destination, existed):
         remove_path(staged)
 
 
+def restore_config_bytes(orig_config):
+    target = core.CONFIG_TOML
+    target.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(orig_config.stat().st_mode)
+    temporary = target.with_name(f".{target.name}.restore-{os.getpid()}")
+    try:
+        with open(temporary, "wb") as handle:
+            handle.write(orig_config.read_bytes())
+            handle.flush()
+        os.chmod(temporary, mode)
+        os.replace(temporary, target)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def restore_hook(app, meta, snap):
+    if "hookBlock" not in meta and "config_existed" not in meta:
+        current = status(app)
+        if current.get("installed") and current.get("enabled"):
+            core.ensure_hook()
+        else:
+            core.remove_hook()
+        return
+    hook_block_text = meta.get("hookBlock")
+    config_existed = bool(meta.get("config_existed", True))
+    orig_config = snap / "config.toml.orig"
+    if isinstance(hook_block_text, str) and hook_block_text.strip():
+        target = core.CONFIG_TOML
+        try:
+            core.remove_hook()
+            newline = "\n"
+            existing = ""
+            mode = 0o600
+            if target.is_file():
+                with open(target, "r", encoding="utf-8", newline="") as handle:
+                    existing = handle.read()
+                newline = "\r\n" if "\r\n" in existing else "\n"
+                mode = stat.S_IMODE(target.stat().st_mode)
+            block = hook_block_text.replace("\r\n", "\n").replace("\n", newline)
+            if existing.strip():
+                next_content = existing.rstrip("\r\n") + newline + newline + block + newline
+            else:
+                next_content = block + newline
+            core.check_hooks_compatible(next_content)
+            core._assert_toml_parses(next_content)
+        except Exception:
+            if config_existed and orig_config.is_file():
+                restore_config_bytes(orig_config)
+                return
+            raise
+        core.atomic_write(target, next_content, mode=mode)
+    elif config_existed:
+        if not orig_config.is_file():
+            raise RuntimeError("无效快照：缺少 config.toml.orig 备份，拒绝覆盖当前 config.toml")
+        restore_config_bytes(orig_config)
+    else:
+        core.remove_hook()
+        if core.CONFIG_TOML.is_file() and not core.CONFIG_TOML.read_bytes().strip():
+            remove_path(core.CONFIG_TOML)
+
+
 def restore(app, directory):
     meta = read_snapshot(directory)
     _, dist = app_and_dist(app)
-    core.stop_services()
+    errors = []
+    try:
+        core.stop_services()
+    except Exception as error:
+        errors.append(f"停止搜索服务失败：{error}")
     snap = Path(directory)
     destinations = snapshot_targets(dist)
     for name in SNAPSHOT_TARGETS:
-        restore_path(snap / name, destinations[name], meta["targets"][name])
+        try:
+            restore_path(snap / name, destinations[name], meta["targets"][name])
+        except Exception as error:
+            errors.append(f"恢复 {name} 失败：{error}")
+    try:
+        restore_hook(app, meta, snap)
+    except Exception as error:
+        errors.append(f"恢复 config.toml 钩子失败：{error}")
     try:
         current = status(app)
         if current.get("installed") and current.get("enabled"):
             core.ensure_service()
-    except Exception:
-        pass
+    except Exception as error:
+        errors.append(f"恢复搜索服务失败：{error}")
+    if errors:
+        raise RuntimeError("搜索快照恢复未完全成功：" + "；".join(errors))
     return status(app)
 
 

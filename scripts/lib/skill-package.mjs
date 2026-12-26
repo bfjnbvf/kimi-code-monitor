@@ -59,7 +59,7 @@ export async function stageSkill({ root = DEFAULT_ROOT, stageDir }) {
     bundle: true,
     platform: 'node',
     format: 'esm',
-    target: 'node16',
+    target: 'node18',
     sourcemap: false,
     logLevel: 'warning',
     outfile: path.join(skillRoot, 'scripts', name),
