@@ -116,19 +116,20 @@ test('runRelease 校验失败回滚：低版本拒绝且 fixture 文件零改动
 test('单独发插件 pet：只改 pet 与 registry 单项，其他组件、manifest 与 MAINTENANCE 完全不动', async (t) => {
   const dir = makeFixture(t);
   const beforeOthers = nonTargetRegistryState(dir, 'pet');
+  const next = bumpVersion(readJson(path.join(dir, 'components', 'pet', 'component.json')).version, 'patch');
   const maintenanceBefore = fs.readFileSync(path.join(dir, 'skill', 'MAINTENANCE.md'));
   const manifestBefore = fs.readFileSync(path.join(dir, 'manifest.json'));
   const sumsBefore = parseSha256Sums(fs.readFileSync(path.join(dir, 'releases', 'SHA256SUMS'), 'utf8'));
 
   const result = await runRelease({ root: dir, target: 'pet', bump: 'patch', notes: ['宠物单独发版测试'] });
-  assert.equal(result.version, '1.0.1');
+  assert.equal(result.version, next);
   assertNonTargetUnchanged(dir, 'pet', beforeOthers);
   assert.ok(maintenanceBefore.equals(fs.readFileSync(path.join(dir, 'skill', 'MAINTENANCE.md'))), 'MAINTENANCE.md 不应被非 skill 升版改动');
   assert.ok(manifestBefore.equals(fs.readFileSync(path.join(dir, 'manifest.json'))), '根 manifest.json 不应随 pet 改动');
 
   const registry = parseRegistry(fs.readFileSync(path.join(dir, 'releases', 'registry.json'), 'utf8'));
-  assert.equal(registry.components.pet.version, '1.0.1');
-  assert.ok(registry.components.pet.url.endsWith('/releases/pet/kcm-pet-v1.0.1.zip'));
+  assert.equal(registry.components.pet.version, next);
+  assert.ok(registry.components.pet.url.endsWith('/releases/pet/kcm-pet-v' + next + '.zip'));
   assert.ok(registry.components.pet.changelog.includes('宠物单独发版测试'));
   assert.equal(sha256File(result.zipPaths[0]), registry.components.pet.sha256);
   assert.deepEqual(registry.components.pet.requires, ['panel']);

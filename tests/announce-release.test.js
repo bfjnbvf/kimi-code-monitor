@@ -152,7 +152,7 @@ async function makeAnnounceFixture(t) {
   setCompVersion(dir, 'web', '4.0.2');
   prependSection(dir, 'components/web/CHANGELOG.md', '## v4.0.2（2026-12-26）\n\n- Web 测试新条目');
   prependSection(dir, 'CHANGELOG.md', '## v4.0.2（2026-12-26）\n\n- Web 测试新条目');
-  prependSection(dir, 'components/pet/CHANGELOG.md', '## v1.0.1（2026-12-26）\n\n- 宠物测试修复条目');
+  prependSection(dir, 'components/pet/CHANGELOG.md', '## v1.9.9（2026-12-26）\n\n- 宠物测试修复条目');
 
   await buildAndSyncShelf(dir);
   commitAll(dir, 'daily release panel 4.1.0 web 4.0.2');

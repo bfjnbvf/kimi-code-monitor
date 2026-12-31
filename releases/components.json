@@ -10,10 +10,10 @@
       "installMode": "managed"
     },
     "pet": {
-      "version": "1.0.0",
-      "url": "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/pet/kcm-pet-v1.0.0.zip",
-      "sha256": "9c039930c98aef183156111a421950ca09c5f57e0be2ae57da9645da139f3602",
-      "changelog": "# 桌面宠物更新记录\n\n## v1.0.0（2026-12-18）\n\n- 宠物在管理技能中作为独立组件展示，代码继续随面板运行；安装 `pet` 依赖 `panel`，面板尚未安装时需先安装面板。\n- 开启、关闭和素材库状态在更新后保持；卸载仅关闭功能并删除已下载素材。",
+      "version": "1.0.1",
+      "url": "https://raw.githubusercontent.com/bfjnbvf/kimi-code-monitor/main/releases/pet/kcm-pet-v1.0.1.zip",
+      "sha256": "e98db70fc893454c511d45875a87874dc7f9e16221b256e7a41d76d234345b08",
+      "changelog": "# 桌面宠物更新记录\n\n## v1.0.1（2026-12-31）\n\n- 检测运行文件缺失，恢复快照失败时保留原文件，卸载后保留关闭配置。\n\n## v1.0.0（2026-12-18）\n\n- 宠物在管理技能中作为独立组件展示，代码继续随面板运行；安装 `pet` 依赖 `panel`，面板尚未安装时需先安装面板。\n- 开启、关闭和素材库状态在更新后保持；卸载仅关闭功能并删除已下载素材。",
       "requires": [
         "panel"
       ],

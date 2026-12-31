@@ -535,7 +535,7 @@ test('首次迁移识别旧版面板与关闭的宠物并保留素材，面板�
     const migrated = readInstalled(home);
     assert.equal(migrated.components.skill.version, LOCAL_SKILL_VERSION);
     assert.deepEqual(migrated.components.panel, { version: PANEL_MANIFEST.version, status: 'enabled' });
-    assert.deepEqual(migrated.components.pet, { version: PET_MANIFEST.version, status: 'disabled' });
+    assert.deepEqual(migrated.components.pet, { version: '1.0.0', status: 'disabled' });
     assert.ok(fs.existsSync(path.join(home, 'kcm', 'pets', 'assets', 'pet-demo.webp')));
 
     fs.rmSync(path.join(home, 'kcm', 'installed.json'));

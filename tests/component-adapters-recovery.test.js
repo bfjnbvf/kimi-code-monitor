@@ -252,7 +252,7 @@ test('打包布局：扁平目录中的 panel/preview/pet 适配器均可直接�
   const petStatus = runAdapter(petAdapter, 'status', { app, home });
   assert.equal(petStatus.installed, true);
   assert.equal(petStatus.pets, 1);
-  assert.equal(petStatus.version, '1.0.0');
+  assert.equal(petStatus.version, JSON.parse(fs.readFileSync(path.join(petDir,'component.json'))).version);
   assert.ok(fs.existsSync(path.join(dist, 'kcm', 'pet')) === false, 'status 不应隐式发布运行副本');
 
   const snap = path.join(work, 'snap-pet');
